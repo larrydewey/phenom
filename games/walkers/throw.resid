@@ -1,0 +1,56 @@
+// Who throws a bolt at whom. A person looks about on one tick in eight, on
+// the ticks its id says, so the work is even from tick to tick.
+import "../../engine/num.resid";
+import "../../engine/place.resid";
+import "../../engine/grid.resid";
+import "par.resid";
+import "world.resid";
+
+/// What throwing reads.
+type Aiming = { Int tick; Grid grid; Where at; List(Int) id; };
+
+/// What it gives: when each may throw again, and the bolts, as requests.
+type Thrown = { List(Int(32)) cool; List(NewBolt) bolts; };
+
+type Best = { Int row; Float(32) far; };
+Best nearest(Aiming a, Int r, List(Int) near, Int i, Best b) {
+    if (i >= near.len()) { return b; }
+    Int j = near[i];
+    if (j == r) { return nearest(a, r, near, i + 1, b); }
+    Gap g = gap(a.at.sector[r], a.at.x[r], a.at.z[r], a.at.sector[j], a.at.x[j], a.at.z[j]);
+    Float(32) q = g.x * g.x + g.z * g.z;
+    return nearest(a, r, near, i + 1, if (b.row < 0 || q < b.far) { Best { .row = j, .far = q } } else { b });
+}
+
+List(NewBolt) one(Aiming a, Int r) {
+    Place me = Place { .sector = a.at.sector[r], .x = a.at.x[r], .z = a.at.z[r] };
+    Best b = nearest(a, r, grid_near(a.grid, me, fl(12.0), a.at.sector, a.at.x, a.at.z), 0, Best { .row = -1, .far = fl(0.0) });
+    if (b.row < 0) { return []; }
+    Gap g = gap(me.sector, me.x, me.z, a.at.sector[b.row], a.at.x[b.row], a.at.z[b.row]);
+    Float(32) far = root(g.x * g.x + g.z * g.z) + fl(0.001);
+    return [NewBolt { .from = a.id[r], .at = me, .vx = g.x / far * fl(30.0), .vz = g.z / far * fl(30.0) }];
+}
+
+Thrown on(Aiming a, Int lo, List(Int(32)) cool, Int i, List(NewBolt) out) {
+    if (i >= cool.len()) { return Thrown { .cool = cool, .bolts = out }; }
+    if (cool[i] > (Int(32))0) { return on(a, lo, cool.with(i, cool[i] - (Int(32))1), i + 1, out); }
+    Int r = lo + i;
+    if (((a.id[r] + a.tick) & 7) != 0) { return on(a, lo, cool, i + 1, out); }
+    List(NewBolt) b = one(a, r);
+    if (b.len() == 0) { return on(a, lo, cool, i + 1, out); }
+    return on(a, lo, cool.with(i, (Int(32))(90 + ((a.id[r] * 7 + a.tick) & 63))), i + 1, out.concat(b));
+}
+
+Piece(List(Int(32)), List(NewBolt)) piece(Aiming a, Int lo, List(Int(32)) cool) {
+    Thrown t = on(a, lo, cool, 0, []);
+    return Piece { .rows = t.cool, .out = t.bolts };
+}
+List(NewBolt) joined(List(List(NewBolt)) all, Int i, List(NewBolt) out) { return if (i >= all.len()) { out } else { joined(all, i + 1, out.concat(all[i])) }; }
+
+/// Everyone who throws this tick. The bolts are in the order of the rows.
+pub Thrown throw_bolts(List(Int(32)) cool, Aiming a, Int size) {
+    if (size <= 0) { return on(a, 0, cool, 0, []); }
+    Piece(List(Int(32)), List(NewBolt)) closure(Aiming, Int, List(Int(32))) f = lambda(q, lo, c) { piece(q, lo, c) };
+    Swept(List(Int(32)), List(NewBolt)) s = par_rows(cool, a, size, f);
+    return Thrown { .cool = s.rows, .bolts = joined(s.outs, 0, []) };
+}

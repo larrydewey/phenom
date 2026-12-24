@@ -1,0 +1,53 @@
+// Whom the bolts strike, and what that does. Bolts ask for harm; only
+// `suffer`, which owns `health`, gives it.
+import "../../engine/num.resid";
+import "../../engine/ids.resid";
+import "../../engine/place.resid";
+import "../../engine/grid.resid";
+import "world.resid";
+
+/// What the bolts did this tick: the time each has left, those that are spent
+/// and the harm they ask for.
+type Struck = { List(Int(32)) left; List(Int) spent; List(Harm) harm; };
+
+/// What a struck bolt reads.
+type Targets = { Grid grid; Where at; List(Int) id; };
+
+// The first person within 0.6 m of a bolt who did not throw it, or -1.
+Int hit(Targets t, Int from, List(Int) near, Int i) {
+    if (i >= near.len()) { return -1; }
+    return if (t.id[near[i]] != from) { near[i] } else { hit(t, from, near, i + 1) };
+}
+
+Struck on(Targets t, List(Int) id, List(Int) from, Where at, Struck s, Int i) {
+    if (i >= id.len()) { return s; }
+    if (s.left[i] <= (Int(32))0) { return on(t, id, from, at, Struck { .left = s.left, .spent = s.spent.concat([id[i]]), .harm = s.harm }, i + 1); }
+    Int r = hit(t, from[i], grid_near(t.grid, Place { .sector = at.sector[i], .x = at.x[i], .z = at.z[i] }, fl(0.6), t.at.sector, t.at.x, t.at.z), 0);
+    if (r < 0) { return on(t, id, from, at, Struck { .left = s.left.with(i, s.left[i] - (Int(32))1), .spent = s.spent, .harm = s.harm }, i + 1); }
+    return on(t, id, from, at, Struck { .left = s.left, .spent = s.spent.concat([id[i]]), .harm = s.harm.concat([Harm { .from = from[i], .to = t.id[r], .amount = 35 }]) }, i + 1);
+}
+
+/// The bolts against the people.
+pub Struck strike(List(Int(32)) left, List(Int) id, List(Int) from, Where at, Targets t) {
+    return on(t, id, from, at, Struck { .left = left, .spent = [], .harm = [] }, 0);
+}
+
+/// Health after the harm, and who fell. One who struck and still stands gets
+/// a little health back.
+type Suffered = { List(Int(32)) health; List(Int) fallen; };
+
+/// The harm asked for, given to those who are there to take it.
+pub Suffered suffer(List(Int(32)) health, Slots s, List(Harm) harm, Int i, List(Int) fallen) {
+    if (i >= harm.len()) { return Suffered { .health = health, .fallen = fallen }; }
+    Harm h = harm[i];
+    Int r = row_of(s, h.to);
+    if (r < 0 || h.amount <= 0 || health[r] <= (Int(32))0) { return suffer(health, s, harm, i + 1, fallen); }
+    Int(32) now = health[r] - (Int(32))min(h.amount, 1000);
+    List(Int(32)) h1 = health.with(r, now);
+    List(Int(32)) h2 = thanks(h1, row_of(s, h.from));
+    return suffer(h2, s, harm, i + 1, if (now <= (Int(32))0) { fallen.concat([h.to]) } else { fallen });
+}
+List(Int(32)) thanks(List(Int(32)) health, Int r) {
+    if (r < 0 || health[r] <= (Int(32))0 || health[r] >= (Int(32))96) { return health; }
+    return health.with(r, health[r] + (Int(32))5);
+}

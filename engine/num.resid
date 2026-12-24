@@ -1,0 +1,9 @@
+// Small numbers. Columns are 32-bit floats; these are the few functions on
+// them every system needs. Only +, -, *, / and a correctly rounded square
+// root are used, so a result does not depend on a maths library.
+
+/// The 32-bit float nearest to v.
+pub Float(32) fl(Float v) { return (Float(32))v; }
+
+/// The square root of v, 0 for a negative v.
+pub Float(32) root(Float(32) v) { return if (v > fl(0.0)) { (Float(32))sqrt((Float)v) } else { fl(0.0) }; }

@@ -1,0 +1,83 @@
+// walkers PEOPLE TICKS PIECE         run and say what each tick cost
+// walkers record FILE SEED PEOPLE TICKS PIECE    run with a made-up player
+// walkers play FILE PEOPLE PIECE     run a replay again; 1 if it went elsewhere
+//
+// PIECE is the rows a thread takes at a time, 0 for plain loops.
+// RESID_PAR_THREADS sets the threads.
+import "tick.resid" @requires();
+import "world.resid";
+import "../../engine/roll.resid";
+import "../../engine/replay.resid";
+
+Input made_up(Int seed, Int t) {
+    Int part = t / 90;
+    return Input { .walk_x = roll(seed, part, 0, 100) % 255 - 127, .walk_z = roll(seed, part, 0, 101) % 255 - 127, .buttons = 0 };
+}
+
+type Timed = { World w; List(Int) ns; };
+@requires(clock(readonly))
+Timed timed(World w, Int k, Int n, Int size, List(Int) ns) {
+    if (k >= n) { return Timed { .w = w, .ns = ns }; }
+    Int a = clock.monotonic_ns();
+    World w1 = tick(w, made_up(w.seed, k), size);
+    Int b = clock.monotonic_ns();
+    return timed(w1, k + 1, n, size, ns.concat([b - a]));
+}
+Str us(Int ns) { return f"{ns / 1000} us"; }
+
+type Ran = { World w; List(Int) sums; };
+Ran run(World w, List(Input) inputs, Int k, Int every, Int size, List(Int) sums) {
+    if (k >= inputs.len()) { return Ran { .w = w, .sums = sums }; }
+    World w1 = tick(w, inputs[k], size);
+    if ((k + 1) % every != 0) { return run(w1, inputs, k + 1, every, size, sums); }
+    Int s = world_sum(w1);
+    return run(w1, inputs, k + 1, every, size, sums.concat([s]));
+}
+List(Input) hand(Int seed, Int n, Int i, List(Input) out) { return if (i >= n) { out } else { hand(seed, n, i + 1, out.concat([made_up(seed, i)])) }; }
+Int first_other(List(Int) a, List(Int) b, Int i) {
+    if (i >= a.len() || i >= b.len()) { return -1; }
+    return if (a[i] != b[i]) { i } else { first_other(a, b, i + 1) };
+}
+
+@requires(args)
+Int number(Int i) { Str s = args.get(i); return if (str_is_int(s)) { str_parse_int(s) } else { 0 }; }
+
+@requires(args, filesystem)
+Int record() {
+    Int seed = number(3);
+    List(Input) inputs = hand(seed, number(5), 0, []);
+    Ran r = run(world_new(seed, number(4)), inputs, 0, 16, number(6), []);
+    if (!filesystem.write_bytes(args.get(2), replay_bytes(Replay { .seed = seed, .every = 16, .inputs = inputs, .sums = r.sums }))) { println("the file cannot be written"); return 1; }
+    println(f"{r.w.tick} ticks, {r.w.people.id.len()} people, {r.w.fallen} fell, sum {world_sum(r.w)}");
+    return 0;
+}
+
+@requires(args, filesystem(readonly))
+Int play() {
+    return match replay_read(filesystem.read_bytes_u8(args.get(2))) { Ok(r) => played(r), Err(e) => unread(e) };
+}
+Int unread(Str why) { println(why); return 2; }
+
+@requires(args)
+Int played(Replay q) {
+    Ran r = run(world_new(q.seed, number(3)), q.inputs, 0, q.every, number(4), []);
+    Int at = first_other(r.sums, q.sums, 0);
+    if (at >= 0) { println(f"another world by tick {(at + 1) * q.every}"); return 1; }
+    println(f"the same world for {q.inputs.len()} ticks, sum {world_sum(r.w)}");
+    return 0;
+}
+
+@requires(args, clock(readonly))
+Int bench() {
+    Timed t = timed(world_new(1, number(1)), 0, number(2), number(3), []);
+    if (t.ns.len() == 0) { println("walkers PEOPLE TICKS PIECE | record FILE SEED PEOPLE TICKS PIECE | play FILE PEOPLE PIECE"); return 2; }
+    List(Int) s = sort(t.ns);
+    println(f"tick: middle {us(s[s.len() / 2])}, one in a hundred {us(s[s.len() * 99 / 100])}, most {us(s[s.len() - 1])}; {t.w.bolts.id.len()} bolts, {t.w.fallen} fell, sum {world_sum(t.w)}");
+    return 0;
+}
+
+@requires(args, clock(readonly), filesystem)
+Int main() {
+    Str a = args.get(1);
+    return if (a == "record") { record() } else { if (a == "play") { play() } else { bench() } };
+}

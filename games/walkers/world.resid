@@ -1,0 +1,116 @@
+// The world of `walkers`, the first thing that runs on Phenom: people who
+// walk about a square 512 m wide, keep clear of each other and throw bolts at
+// whoever is near. Nothing is drawn. It is here to carry every part of a tick:
+// systems on several threads, a grid, requests, ids across tables, things
+// that appear and vanish, input and replay.
+//
+// Columns that one system writes together are a record of their own, so a
+// system is handed exactly what it may change.
+import "../../engine/num.resid";
+import "../../engine/ids.resid";
+import "../../engine/place.resid";
+import "../../engine/roll.resid";
+import "../../engine/sum.resid";
+import "../../engine/table.resid";
+
+/// Where things are.
+type Where = { List(Int(32)) sector; List(Float(32)) x; List(Float(32)) y; List(Float(32)) z; };
+
+/// Where people mean to go and how fast they are going there.
+type Mind = {
+    List(Float(32)) vx; List(Float(32)) vz;
+    List(Int(32)) sector; List(Float(32)) x; List(Float(32)) z;   // the target
+    List(Int(32)) wait;                                           // ticks to stand still
+};
+
+/// The people. `cool`: ticks before the next bolt.
+type People = { List(Int) id; Where at; Mind mind; List(Int(32)) health; List(Int(32)) cool; };
+
+/// A new person.
+type NewPerson = { Place at; Place to; };
+
+/// The bolts in the air. `from`: who threw it, who may be gone by now.
+type Bolts = { List(Int) id; List(Int) from; Where at; List(Float(32)) vx; List(Float(32)) vz; List(Int(32)) left; };
+
+/// A new bolt.
+type NewBolt = { Int from; Place at; Float(32) vx; Float(32) vz; };
+
+/// Harm that one asks for another: the owner of `health` decides.
+type Harm = { Int from; Int to; Int amount; };
+
+/// Everything there is. `player` is the id of the person the input moves.
+type World = {
+    Int seed; Int tick; Int player; Int fallen;
+    People people; Slots people_slots;
+    Bolts bolts; Slots bolt_slots;
+};
+
+/// Metres above the world's level at a place.
+pub Float(32) ground(Int(32) sector, Float(32) x, Float(32) z) {
+    Gap g = gap(sector_at(2048, 2048), fl(512.0), fl(512.0), sector, x, z);
+    Float(32) a = g.x * fl(0.01);
+    Float(32) b = g.z * fl(0.01);
+    return a * a * fl(3.0) + a * b * fl(2.0) + b * b;
+}
+
+/// Somewhere in the square, which lies across the corner of four sectors.
+pub Place anywhere(Int seed, Int tick, Int who, Int use) {
+    return settle(sector_at(2048, 2048),
+        roll_part(seed, tick, who, use) * fl(512.0) + fl(256.0),
+        roll_part(seed, tick, who, use + 1) * fl(512.0) + fl(256.0));
+}
+
+Where where_copy(Where w, Int from, Int to) { return Where { .sector = w.sector.with(to, w.sector[from]), .x = w.x.with(to, w.x[from]), .y = w.y.with(to, w.y[from]), .z = w.z.with(to, w.z[from]) }; }
+Where where_keep(Where w, Int n) { return Where { .sector = w.sector[0..n], .x = w.x[0..n], .y = w.y[0..n], .z = w.z[0..n] }; }
+Where where_add(Where w, Place p) { return Where { .sector = w.sector.concat([p.sector]), .x = w.x.concat([p.x]), .y = w.y.concat([ground(p.sector, p.x, p.z)]), .z = w.z.concat([p.z]) }; }
+Where where_none() { return Where { .sector = [], .x = [], .y = [], .z = [] }; }
+
+Mind mind_copy(Mind m, Int from, Int to) {
+    return Mind { .vx = m.vx.with(to, m.vx[from]), .vz = m.vz.with(to, m.vz[from]), .sector = m.sector.with(to, m.sector[from]),
+        .x = m.x.with(to, m.x[from]), .z = m.z.with(to, m.z[from]), .wait = m.wait.with(to, m.wait[from]) };
+}
+Mind mind_keep(Mind m, Int n) { return Mind { .vx = m.vx[0..n], .vz = m.vz[0..n], .sector = m.sector[0..n], .x = m.x[0..n], .z = m.z[0..n], .wait = m.wait[0..n] }; }
+Mind mind_add(Mind m, Place to) {
+    return Mind { .vx = m.vx.concat([fl(0.0)]), .vz = m.vz.concat([fl(0.0)]), .sector = m.sector.concat([to.sector]),
+        .x = m.x.concat([to.x]), .z = m.z.concat([to.z]), .wait = m.wait.concat([(Int(32))0]) };
+}
+Mind mind_none() { return Mind { .vx = [], .vz = [], .sector = [], .x = [], .z = [], .wait = [] }; }
+
+Table(People, NewPerson) = { .table_rows = pe_rows, .table_id = pe_id, .table_copy = pe_copy, .table_keep = pe_keep, .table_add = pe_add };
+Int pe_rows(People p) { return p.id.len(); }
+Int pe_id(People p, Int row) { return p.id[row]; }
+People pe_copy(People p, Int from, Int to) { return People { .id = p.id.with(to, p.id[from]), .at = where_copy(p.at, from, to), .mind = mind_copy(p.mind, from, to), .health = p.health.with(to, p.health[from]), .cool = p.cool.with(to, p.cool[from]) }; }
+People pe_keep(People p, Int n) { return People { .id = p.id[0..n], .at = where_keep(p.at, n), .mind = mind_keep(p.mind, n), .health = p.health[0..n], .cool = p.cool[0..n] }; }
+People pe_add(People p, Int id, NewPerson n) { return People { .id = p.id.concat([id]), .at = where_add(p.at, n.at), .mind = mind_add(p.mind, n.to), .health = p.health.concat([(Int(32))100]), .cool = p.cool.concat([(Int(32))(id & 127)]) }; }
+
+Table(Bolts, NewBolt) = { .table_rows = bo_rows, .table_id = bo_id, .table_copy = bo_copy, .table_keep = bo_keep, .table_add = bo_add };
+Int bo_rows(Bolts b) { return b.id.len(); }
+Int bo_id(Bolts b, Int row) { return b.id[row]; }
+Bolts bo_copy(Bolts b, Int from, Int to) { return Bolts { .id = b.id.with(to, b.id[from]), .from = b.from.with(to, b.from[from]), .at = where_copy(b.at, from, to), .vx = b.vx.with(to, b.vx[from]), .vz = b.vz.with(to, b.vz[from]), .left = b.left.with(to, b.left[from]) }; }
+Bolts bo_keep(Bolts b, Int n) { return Bolts { .id = b.id[0..n], .from = b.from[0..n], .at = where_keep(b.at, n), .vx = b.vx[0..n], .vz = b.vz[0..n], .left = b.left[0..n] }; }
+Bolts bo_add(Bolts b, Int id, NewBolt n) { return Bolts { .id = b.id.concat([id]), .from = b.from.concat([n.from]), .at = where_add(b.at, n.at), .vx = b.vx.concat([n.vx]), .vz = b.vz.concat([n.vz]), .left = b.left.concat([(Int(32))60]) }; }
+
+List(NewPerson) crowd(Int seed, Int n, Int i, List(NewPerson) out) {
+    if (i >= n) { return out; }
+    return crowd(seed, n, i + 1, out.concat([NewPerson { .at = anywhere(seed, 0, i, 0), .to = anywhere(seed, 0, i, 2) }]));
+}
+
+/// A world of n people, the first of them the player's.
+pub World world_new(Int seed, Int n) {
+    Changed(People) p = restructure(People { .id = [], .at = where_none(), .mind = mind_none(), .health = [], .cool = [] }, slots_none(1), [], crowd(seed, n, 0, []));
+    return World { .seed = seed, .tick = 0, .player = if (n > 0) { p.born[0] } else { 0 }, .fallen = 0, .people = p.rows, .people_slots = p.slots,
+        .bolts = Bolts { .id = [], .from = [], .at = where_none(), .vx = [], .vz = [], .left = [] }, .bolt_slots = slots_none(2) };
+}
+
+Int where_sum(Int h, Where w) { return sum_floats(sum_floats(sum_floats(sum_small(h, w.sector, 0), w.x, 0), w.y, 0), w.z, 0); }
+Int mind_sum(Int h, Mind m) { return sum_small(sum_floats(sum_floats(sum_small(sum_floats(sum_floats(h, m.vx, 0), m.vz, 0), m.sector, 0), m.x, 0), m.z, 0), m.wait, 0); }
+Int slots_sum(Int h, Slots s) { return sum_small(sum_small(h, s.row, 0), s.gen, 0); }
+
+/// A sum of every column there is, for replays.
+pub Int world_sum(World w) {
+    Int a = sum_ints(1, [w.seed, w.tick, w.player, w.fallen], 0);
+    Int b = sum_small(sum_small(mind_sum(where_sum(sum_ints(a, w.people.id, 0), w.people.at), w.people.mind), w.people.health, 0), w.people.cool, 0);
+    Int c = where_sum(sum_ints(sum_ints(b, w.bolts.id, 0), w.bolts.from, 0), w.bolts.at);
+    Int d = sum_small(sum_floats(sum_floats(c, w.bolts.vx, 0), w.bolts.vz, 0), w.bolts.left, 0);
+    return slots_sum(slots_sum(d, w.people_slots), w.bolt_slots);
+}

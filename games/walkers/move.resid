@@ -1,0 +1,25 @@
+// Moving: a step of a sixtieth of a second, standing on the ground, in the
+// sector the step ends in.
+import "../../engine/num.resid";
+import "../../engine/place.resid";
+import "par.resid";
+import "world.resid";
+
+/// What moving reads.
+type Steps = { List(Float(32)) vx; List(Float(32)) vz; };
+
+Where on(Steps v, Int lo, Where w, Int i) {
+    if (i >= w.x.len()) { return w; }
+    Place p = settle(w.sector[i], w.x[i] + v.vx[lo + i] * fl(0.016666666), w.z[i] + v.vz[lo + i] * fl(0.016666666));
+    return on(v, lo, Where { .sector = w.sector.with(i, p.sector), .x = w.x.with(i, p.x), .y = w.y.with(i, ground(p.sector, p.x, p.z)), .z = w.z.with(i, p.z) }, i + 1);
+}
+
+Piece(Where, Int) piece(Steps v, Int lo, Where w) { return Piece { .rows = on(v, lo, w, 0), .out = 0 }; }
+
+/// Everything one step on.
+pub Where move(Where w, Steps v, Int size) {
+    if (size <= 0) { return on(v, 0, w, 0); }
+    Piece(Where, Int) closure(Steps, Int, Where) f = lambda(q, lo, c) { piece(q, lo, c) };
+    Swept(Where, Int) s = par_rows(w, v, size, f);
+    return s.rows;
+}

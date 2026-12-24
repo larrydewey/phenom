@@ -1,0 +1,36 @@
+// A sum of a whole world, to tell whether two runs are the same. Not for
+// security: it finds accidents, not forgeries.
+
+Int mixed(Int h, Int v) {
+    Int a = wrapping_mul(h ^ v, -7046029254386353131);
+    return a ^ ((a >> 32) & 4294967295);
+}
+
+// A 32-bit float as whole numbers, exact down to 2^-60: 30 bits of
+// fraction, then the 30 bits below them. A float of 32 bits below 2^20 has
+// nothing left after that unless it is smaller than 2^-36.
+Int of_float(Int h, Float(32) v) {
+    Float d = (Float)v;
+    if (!(d > -1048576.0 && d < 1048576.0)) { return mixed(h, if (d > 0.0) { 3 } else { if (d < 0.0) { 5 } else { 7 } }); }
+    Float up = d * 1073741824.0;
+    Int hi = (Int)up;
+    return mixed(mixed(h, hi), (Int)((up - (Float)hi) * 1073741824.0));
+}
+
+/// h with a column of floats mixed in.
+pub Int sum_floats(Int h, List(Float(32)) c, Int i) { return if (i >= c.len()) { mixed(h, i) } else { sum_floats(of_float(h, c[i]), c, i + 1) }; }
+
+/// h with a column of 32-bit numbers mixed in.
+pub Int sum_small(Int h, List(Int(32)) c, Int i) { return if (i >= c.len()) { mixed(h, i) } else { sum_small(mixed(h, (Int)c[i]), c, i + 1) }; }
+
+/// h with a column of whole numbers mixed in.
+pub Int sum_ints(Int h, List(Int) c, Int i) { return if (i >= c.len()) { mixed(h, i) } else { sum_ints(mixed(h, c[i]), c, i + 1) }; }
+
+test "one bit changes the sum" {
+    List(Float(32)) a = [(Float(32))1.0, (Float(32))-2.5];
+    expect(sum_floats(1, a, 0)).toEqual(sum_floats(1, [(Float(32))1.0, (Float(32))-2.5], 0));
+    expect(sum_floats(1, a, 0) == sum_floats(1, a.with(0, (Float(32))1.00000011920928955), 0)).toEqual(false);
+    expect(sum_floats(1, [(Float(32))0.0], 0) == sum_floats(1, [(Float(32))0.000000001], 0)).toEqual(false);
+    expect(sum_ints(1, [1, 2], 0) == sum_ints(1, [2, 1], 0)).toEqual(false);
+    expect(sum_small(1, [(Int(32))1], 0) == sum_small(1, [(Int(32))1, (Int(32))0], 0)).toEqual(false);
+}

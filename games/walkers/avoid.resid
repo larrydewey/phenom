@@ -1,0 +1,47 @@
+// Clear of the others: a push away from everyone within two metres.
+import "../../engine/num.resid";
+import "../../engine/place.resid";
+import "../../engine/grid.resid";
+import "par.resid";
+import "world.resid";
+
+/// What keeping clear reads.
+type Around = { Grid grid; Where at; };
+
+/// The speeds it changes.
+type Speed = { List(Float(32)) vx; List(Float(32)) vz; };
+
+type Push = { Float(32) x; Float(32) z; };
+
+Push others(Around a, Int r, Int p, Int end, Push s) {
+    if (p >= end) { return s; }
+    Int j = (Int)a.grid.row[p];
+    Gap g = gap(a.at.sector[j], a.at.x[j], a.at.z[j], a.at.sector[r], a.at.x[r], a.at.z[r]);
+    Float(32) q = g.x * g.x + g.z * g.z;
+    Float(32) k = if (q < fl(4.0)) { (fl(4.0) - q) * fl(0.02) } else { fl(0.0) };
+    return others(a, r, p + 1, end, Push { .x = s.x + g.x * k, .z = s.z + g.z * k });
+}
+// the nine buckets around
+Push square(Around a, Int r, Int bx, Int bz, Int i, Push s) {
+    if (i >= 9) { return s; }
+    Int b = bucket(bx + i % 3, bz + i / 3);
+    return square(a, r, bx, bz, i + 1, others(a, r, (Int)a.grid.start[b], (Int)a.grid.start[b + 1], s));
+}
+Speed on(Around a, Int lo, Speed v, Int i) {
+    if (i >= v.vx.len()) { return v; }
+    Int r = lo + i;
+    Int bx = grid_x(a.grid.per, a.at.sector[r], a.at.x[r]) - 1;
+    Int bz = grid_z(a.grid.per, a.at.sector[r], a.at.z[r]) - 1;
+    Push s = square(a, r, bx, bz, 0, Push { .x = fl(0.0), .z = fl(0.0) });
+    return on(a, lo, Speed { .vx = v.vx.with(i, v.vx[i] + s.x), .vz = v.vz.with(i, v.vz[i] + s.z) }, i + 1);
+}
+
+Piece(Speed, Int) piece(Around a, Int lo, Speed v) { return Piece { .rows = on(a, lo, v, 0), .out = 0 }; }
+
+/// The speeds, pushed clear of the others.
+pub Speed avoid(Speed v, Around a, Int size) {
+    if (size <= 0) { return on(a, 0, v, 0); }
+    Piece(Speed, Int) closure(Around, Int, Speed) f = lambda(q, lo, c) { piece(q, lo, c) };
+    Swept(Speed, Int) s = par_rows(v, a, size, f);
+    return s.rows;
+}

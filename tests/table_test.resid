@@ -1,0 +1,66 @@
+// The structure step against a plain map from id to value: thousands of
+// random removals and additions, after which every id still leads to its own
+// row and every id that has gone leads nowhere.
+import "../engine/ids.resid";
+import "../engine/table.resid";
+import "../engine/roll.resid";
+
+type Things = { List(Int) id; List(Int(32)) value; };
+Table(Things, Int) = { .table_rows = th_rows, .table_id = th_id, .table_copy = th_copy, .table_keep = th_keep, .table_add = th_add };
+Int th_rows(Things t) { return t.id.len(); }
+Int th_id(Things t, Int row) { return t.id[row]; }
+Things th_copy(Things t, Int from, Int to) { return Things { .id = t.id.with(to, t.id[from]), .value = t.value.with(to, t.value[from]) }; }
+Things th_keep(Things t, Int n) { return Things { .id = t.id[0..n], .value = t.value[0..n] }; }
+Things th_add(Things t, Int id, Int v) { return Things { .id = t.id.concat([id]), .value = t.value.concat([(Int(32))v]) }; }
+
+type State = { Things t; Slots s; Map(Int, Int) alive; List(Int) dead; Int wrong; };
+
+// Ids to remove: some alive, some twice, some long gone.
+List(Int) picks(State q, Int step, Int n, Int i, List(Int) out) {
+    if (i >= n) { return out; }
+    Int r = roll(5, step, i, 1);
+    if (r % 5 == 0 && q.dead.len() > 0) { return picks(q, step, n, i + 1, out.concat([q.dead[r % q.dead.len()]])); }
+    if (q.t.id.len() == 0) { return out; }
+    return picks(q, step, n, i + 1, out.concat([q.t.id[r % q.t.id.len()]]));
+}
+List(Int) values(Int step, Int n, Int i, List(Int) out) { return if (i >= n) { out } else { values(step, n, i + 1, out.concat([roll(5, step, i, 2) % 1000000])) }; }
+
+Map(Int, Int) gone_from(Map(Int, Int) m, List(Int) g, Int i) { return if (i >= g.len()) { m } else { gone_from(m.remove(g[i]), g, i + 1) }; }
+Map(Int, Int) born_into(Map(Int, Int) m, List(Int) ids, List(Int) v, Int i) { return if (i >= ids.len()) { m } else { born_into(m.insert(ids[i], v[i]), ids, v, i + 1) }; }
+
+// Rows that do not hold what the map says, or that their id does not lead to.
+Int amiss(State q, Int i, Int bad) {
+    if (i >= q.t.id.len()) { return bad; }
+    Int want = q.alive.get(q.t.id[i]) else { -1 };
+    Bool ok = want == (Int)q.t.value[i] && row_of(q.s, q.t.id[i]) == i;
+    return amiss(q, i + 1, if (ok) { bad } else { bad + 1 });
+}
+Int risen(State q, Int i, Int bad) { return if (i >= q.dead.len()) { bad } else { risen(q, i + 1, if (row_of(q.s, q.dead[i]) == -1) { bad } else { bad + 1 }) }; }
+
+State run(State q, Int step, Int n) {
+    if (step >= n) { return q; }
+    Int out = if (step % 97 == 96) { q.t.id.len() * 6 } else { roll(5, step, 0, 3) % 12 };
+    List(Int) gone = picks(q, step, out, 0, []);
+    List(Int) born = values(step, roll(5, step, 0, 4) % 13, 0, []);
+    Changed(Things) c = restructure(q.t, q.s, gone, born);
+    State r = State { .t = c.rows, .s = c.slots, .alive = born_into(gone_from(q.alive, gone, 0), c.born, born, 0), .dead = q.dead.concat(gone), .wrong = q.wrong };
+    Int bad = amiss(r, 0, 0) + (if (r.t.id.len() == r.alive.len()) { 0 } else { 1 }) + (if (step % 50 == 0) { risen(r, 0, 0) } else { 0 });
+    return run(State { .t = r.t, .s = r.s, .alive = r.alive, .dead = r.dead, .wrong = r.wrong + bad }, step + 1, n);
+}
+
+test "a thousand structure steps against a map" {
+    State q = run(State { .t = Things { .id = [], .value = [] }, .s = slots_none(9), .alive = {}, .dead = [], .wrong = 0 }, 0, 1000);
+    expect(q.wrong).toEqual(0);
+    expect(risen(q, 0, 0)).toEqual(0);
+    expect(q.dead.len() > 1000).toEqual(true);
+}
+
+test "removals first, then the lowest free slots" {
+    Changed(Things) a = restructure(Things { .id = [], .value = [] }, slots_none(2), [], [10, 11, 12, 13]);
+    Changed(Things) b = restructure(a.rows, a.slots, [a.born[2], a.born[0], a.born[2]], [20, 21, 22]);
+    expect(f"{b.rows.value}").toEqual("[13, 11, 20, 21, 22]");
+    expect(b.born[0] & 16777215).toEqual(0);
+    expect(b.born[1] & 16777215).toEqual(2);
+    expect(b.born[2] & 16777215).toEqual(4);
+    expect(row_of(b.slots, a.born[0])).toEqual(-1);
+}

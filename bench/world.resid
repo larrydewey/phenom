@@ -1,0 +1,66 @@
+// bench/world PEOPLE: what the parts of a tick that belong to the engine
+// cost, the middle of 200 runs each. DESIGN.md §7 and §22 hold the limits.
+import "../games/walkers/world.resid" @requires();
+import "../engine/grid.resid" @requires();
+
+@requires(clock(readonly))
+List(Int) grids(World w, Int k, Int sum, List(Int) ns) {
+    if (k >= 200) { return if (sum == 0) { [] } else { ns }; }
+    Int a = clock.monotonic_ns();
+    Grid g = grid_of(fl(0.25), w.people.at.sector, w.people.at.x, w.people.at.z);
+    Int b = clock.monotonic_ns();
+    return grids(w, k + 1, sum + (Int)g.row[k % g.row.len()] + 1, ns.concat([b - a]));
+}
+
+Int looked(World w, Grid g, Float(32) far, Int i, Int n) {
+    if (i >= w.people.id.len()) { return n; }
+    return looked(w, g, far, i + 1, n + grid_near(g, Place { .sector = w.people.at.sector[i], .x = w.people.at.x[i], .z = w.people.at.z[i] }, far, w.people.at.sector, w.people.at.x, w.people.at.z).len());
+}
+@requires(clock(readonly))
+List(Int) looks(World w, Grid g, Int k, Int sum, List(Int) ns) {
+    if (k >= 200) { return if (sum == 0) { [] } else { ns }; }
+    Int a = clock.monotonic_ns();
+    Int n = looked(w, g, fl(2.0), 0, 0);
+    Int b = clock.monotonic_ns();
+    return looks(w, g, k + 1, sum + n, ns.concat([b - a]));
+}
+
+List(Int) some_ids(List(Int) id, Int step, Int n, Int i, List(Int) out) { return if (i >= n) { out } else { some_ids(id, step, n, i + 1, out.concat([id[roll(9, step, i, 0) % id.len()]])) }; }
+List(NewPerson) some_new(Int step, Int n, Int i, List(NewPerson) out) { return if (i >= n) { out } else { some_new(step, n, i + 1, out.concat([NewPerson { .at = anywhere(9, step, i, 1), .to = anywhere(9, step, i, 3) }])) }; }
+
+// n leave and n come each time.
+@requires(clock(readonly))
+List(Int) steps(People p, Slots s, Int n, Int k, List(Int) ns) {
+    if (k >= 200) { return ns; }
+    List(Int) gone = some_ids(p.id, k, n, 0, []);
+    List(NewPerson) born = some_new(k, n, 0, []);
+    Int a = clock.monotonic_ns();
+    Changed(People) c = restructure(p, s, gone, born);
+    Int b = clock.monotonic_ns();
+    return steps(c.rows, c.slots, n, k + 1, ns.concat([b - a]));
+}
+
+@requires(args)
+Int people() { Str s = args.get(1); return if (str_is_int(s)) { max(str_parse_int(s), 1) } else { 10000 }; }
+
+@requires(clock(readonly))
+Bool said(Str what, List(Int) ns) {
+    List(Int) s = sort(ns);
+    println(f"{what}: {s[s.len() / 2] / 1000}.{s[s.len() / 2] / 100 % 10} us, one in a hundred {s[s.len() * 99 / 100] / 1000} us");
+    return true;
+}
+
+@requires(args, clock(readonly))
+Int main() {
+    Int n = people();
+    World w = world_new(1, n);
+    println(f"{n} people");
+    said("grid built", grids(w, 0, 0, []));
+    Grid g = grid_of(fl(0.25), w.people.at.sector, w.people.at.x, w.people.at.z);
+    said("everyone within 2 m of everyone", looks(w, g, 0, 0, []));
+    World a = world_new(1, n);
+    said("structure step, 1 leaves and 1 comes", steps(a.people, a.people_slots, 1, 0, []));
+    World b = world_new(1, n);
+    said("structure step, 100 leave and 100 come", steps(b.people, b.people_slots, 100, 0, []));
+    return 0;
+}

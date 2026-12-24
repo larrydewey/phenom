@@ -1,7 +1,8 @@
 # Phenom: engine design
 
-**Status: draft for review, 2026-12-23. No engine code exists.** This is the
-whole design in one document, so the parts can be checked against each other.
+**Status, 2026-12-24: steps 1 and 2 of §22 are done, the rest is a draft.** What
+exists is the world of §3, §4, §6 and §7 in `engine/`, and `games/walkers`, which
+runs on it without drawing; §25 has its numbers. This is the whole design in one document, so the parts can be checked against each other.
 "Settled" marks what the owner has already decided. Everything else is a
 proposal, and §23 lists what is decided and what is still open.
 
@@ -96,16 +97,16 @@ build**.
 
 ### 3.2 Work inside a system
 
-- Rows are split into **fixed pieces of 1,024 rows**. The size never depends on
-  how many cores there are, and results are joined in piece order. That is what
+- Rows are split into **pieces of a fixed size**, chosen for each system by what
+  a row costs (`walkers` uses 128). The size never depends on how many cores
+  there are, and results are joined in piece order. That is what
   makes rule 8 true.
 - A piece *hands over* the part of the columns it writes and is *lent* what it
   reads. This is why hand-over and packed lists come first.
-- Splitting one list between several regions without copying does not exist in
-  Resid yet (§21, N1). Until it does, a system parallelises by column, or by
-  building new pieces.
-- Below about 0.2 ms of work a system runs on one thread. The real break-even
-  is measured first (§21).
+- A system calls `par_rows` (`lib/par.resid`) on the record of the columns it
+  owns. Columns that one system writes together are therefore a record of their
+  own inside the table.
+- Below about 0.2 ms of work a system runs on one thread.
 
 ## 4. World tables
 
@@ -137,7 +138,8 @@ separate table that hot loops never touch.
 An id is one `Int`: 24 bits of slot, 24 bits of generation, 5 bits of table. It
 stays under 2^53, so a list stores it without a box. A directory maps slot to
 row. Following an id to something that has died gives `None`, never a stranger
-that took its slot: the generation differs.
+that took its slot: the generation differs. A slot whose generations are used
+up is never given out again.
 
 ### 4.3 Adding and removing
 
@@ -212,14 +214,16 @@ is what a save holds (§18).
 A 32-bit float is exact to about half a millimetre at 8 km and gets worse
 beyond. That is visible in a first-person hand and unkind to physics.
 
-**Proposal:** a position is a **sector** (a 1 km square, one `Int(32)`) and a
-`Float(32)` offset from its middle. It is then exact to 0.03 mm anywhere, in
+**Proposal, and built that way:** a position is a **sector** (a square of
+1,024 m, one `Int(32)`) and a `Float(32)` offset from its middle. A power of two
+rather than 1 km, so that moving a position between sectors rounds nothing. It is then exact to 0.03 mm anywhere, in
 any size of world, stays packed, and the GPU gets offsets relative to the
 camera's sector without conversion. An entity changes sector 16 m past the
 edge, so one that walks along a border does not flicker between two.
 
-The cost: code that compares two positions must go through `offset(a, b)`.
-Positions are a type of their own, so forgetting is a compile error.
+The cost: code that compares two positions must go through `gap(a, b)`. Only
+`engine/place.resid` knows how a sector is laid out, so one 64-bit float each
+stays possible (§23).
 
 ## 7. Spatial lookup
 
@@ -398,7 +402,8 @@ columns it reads, and there is one language to learn and one checker to trust.
   naming the line.
 - Buffers and textures are parameters of view types. An index is checked, and
   reading outside gives zero. The check disappears where the reducer proves it.
-- The host accepts only SPIR-V that this compiler made, pinned by hash.
+- The host accepts only SPIR-V that this compiler made. How it knows is in
+  Resid's `PLAN-gpu-shaders.md` §3.
 - Shaders a mod brings are not allowed. A mod may set a material's values.
 
 The fallback, if this proves too invasive for the compiler, is WGSL with its
@@ -579,28 +584,22 @@ at = [14.0, 0.0, -1.5]
 
 | | Missing today | Needed by |
 |---|---|---|
-| **P1** | Lists handed to regions | Resid PR #13, open |
-| **P2** | `Int(32)` and `Float(32)` lists at 4 bytes | Resid PR #14, open |
-| **N1** | Split one list into pieces several regions write, and join them without copying | Every parallel system |
-| **N2** | A typed channel between a function and a region it started. Regions can only return at the end today | Streaming, audio, network |
-| **N3** | A cheap start for small jobs. Every region is a pool thread today; the cost of a fork and join each tick is not measured | Every parallel system |
-| **N4** | GPU access | Drawing (`PLAN-gpu-host.md`) |
+| **P1**, **P2**, **N1**, **N2**, **N3** | Nothing: lists handed to regions, 4-byte columns, `par_rows`, channels and a cheap start are in Resid | |
+| **N4** | GPU access: the host is in; its real commands wait for a run on the P14s | Drawing (`PLAN-gpu-host.md`) |
+| **N9** | Shortening a list without copying it: the structure step copies a table's columns when it gets shorter (§25) | Large tables |
 | **N5** | Resid functions to SPIR-V | Shaders |
 | **N6** | Read-only `/dev/input` descriptors | Gamepads on Linux |
 | **N7** | A program Android can start, with window, touch and sound | Android |
 | **N8** | Compile time for a game-sized program: the compiler takes about 34 s for itself | Working speed |
 
-N1, N2 and N3 are language work and come before engine code. If N1 cannot be
-proved safe, the fallback is one list for each piece: safe today, more
-awkward.
-
 ## 22. Order of work
 
 Each step ends in something that runs, with its numbers written down.
 
-1. **Language:** N1, N2, N3, and P1 and P2 merged.
+1. **Language:** N1, N2, N3, and P1 and P2 merged. *Done.*
 2. **World:** tables, ids, schedule, spatial lookup, structure step, replay.
    *Test: 10,000 walkers, no drawing; the same result on 1, 2, 4 and 8 threads.*
+   *Done, §25.*
 3. **Ground:** cells, streaming, characters, saves. *Test: cross the whole world
    at a gallop without drawing, save and load on the way, x86 and ARM.*
 4. **Baker:** glTF, images, sound, data tables, scenes. *Test: every Veilmark
@@ -650,8 +649,9 @@ Still open, with this document's proposal:
 
 ## 24. What could sink it
 
-- **Speed of parallel work (N1, N3).** If splitting columns cannot be made both
-  safe and cheap, the budget in §22 fails. It is first for that reason.
+- **Speed of parallel work.** `par_rows` is safe and the world step fits its
+  part of §22's budget on the test machine. Physics and animation are still to
+  show the same.
 - **Integrated graphics.** Ashford as it stands is far beyond it. Automatic
   levels of detail are not optional.
 - **The size of the baker.** Texture encoders and cluster building are each
@@ -661,3 +661,38 @@ Still open, with this document's proposal:
 - **Memory while saving and drawing.** Every place that keeps an old column
   alive causes a copy. The ownership report in CI is what keeps this from
   creeping in.
+
+## 25. Measured
+
+**The world step, 2026-12-24.** `games/walkers`: 10,000 people walk about a
+square 512 m wide, keep clear of each other, throw bolts, are hurt, fall and are
+replaced. Six systems, a grid, requests, ids across two tables, input and
+replay. On a cloud machine with 4 shared cores, not the P14s:
+
+| | middle | one in a hundred |
+|---|---:|---:|
+| Tick, plain loops | 2.7 to 3.6 ms | 4.1 to 6.4 ms |
+| Tick, pieces of 128, 1 thread | 3.3 to 4.7 ms | 5.0 to 5.1 ms |
+| Tick, pieces of 128, 2 threads | 2.8 ms | 3.7 ms |
+| Tick, pieces of 128, 4 threads | **2.0 ms** | 2.6 to 3.7 ms |
+| Grid of 10,000 (limit 0.3 ms, §7) | 0.19 ms | 0.37 ms |
+| Everyone asks who is within 2 m | 2.2 ms | 2.2 to 3.3 ms |
+| Structure step, 100 leave and 100 come | 0.09 ms | 0.26 ms |
+| The same step in a table of 100,000 | 1.5 ms | 3.3 ms |
+
+§22 gives gameplay, AI, lookup and structure 3.0 ms together.
+
+
+- The world is the same, bit for bit, on 1, 2, 4 and 8 threads, for two sizes
+  of piece and for plain loops, compared every 16 ticks (`tests/run.sh`). An
+  ARM build under emulation gave the same world too, over 100 ticks; nothing
+  promises that yet.
+- Importing the systems with no capability at all (rule 4) made a tick four
+  times slower at first. Resid's compiler now leaves the run-time check out
+  where it proves that nothing can reach it.
+- **Shortening a table copies its columns** (`table_keep`), whatever leaves. At
+  10,000 rows that is most of a structure step's cost; N9 in §21.1 is the cure.
+- `tests/copies.txt` lists every place in the engine and the game where the
+  compiler decides at run time whether to copy, or copies. A new line fails the
+  tests.
+- **Not measured:** the P14s, and any ARM device.

@@ -1,0 +1,93 @@
+// Who is near here. Moving things are sorted into square buckets every tick,
+// by a counting sort into two packed columns (DESIGN.md §7). It has no
+// history, so it cannot depend on the order of past changes.
+//
+// The buckets are a 128 by 128 square that repeats over the world: a bucket
+// also holds what lies exactly 128 buckets away. So a query always looks at
+// the distance too, and that is what `grid_near` does.
+import "num.resid";
+import "place.resid";
+
+/// The buckets: bucket b holds the rows `row[start[b]]` up to `row[start[b + 1]]`,
+/// lowest first.
+type Grid = { List(Int(32)) start; List(Int(32)) row; Float(32) per; };
+
+/// Buckets on a side; a power of two.
+pub Int grid_side() { return 128; }
+
+/// The bucket of column bx and row bz, any whole numbers.
+pub Int bucket(Int bx, Int bz) { return ((bz & 127) << 7) | (bx & 127); }
+
+/// The column of buckets a place lies in.
+pub Int grid_x(Float(32) per, Int(32) sector, Float(32) x) { return strip(sector_x(sector), x, per); }
+
+/// The row of buckets a place lies in.
+pub Int grid_z(Float(32) per, Int(32) sector, Float(32) z) { return strip(sector_z(sector), z, per); }
+
+Int bucket_of(Float(32) per, Int(32) s, Float(32) x, Float(32) z) { return bucket(grid_x(per, s, x), grid_z(per, s, z)); }
+
+List(Int(32)) zeros(Int n, ListBuf(Int(32)) b) { return if (n <= 0) { b.finish() } else { zeros(n - 1, b.push((Int(32))0)) }; }
+
+// The bucket of every row; worked out once, used by both passes.
+List(Int(32)) keys(Float(32) per, List(Int(32)) s, List(Float(32)) x, List(Float(32)) z, Int i, ListBuf(Int(32)) out) {
+    if (i >= s.len()) { return out.finish(); }
+    return keys(per, s, x, z, i + 1, out.push((Int(32))bucket_of(per, s[i], x[i], z[i])));
+}
+
+List(Int(32)) counted(List(Int(32)) c, List(Int(32)) k, Int i) {
+    if (i >= k.len()) { return c; }
+    Int b = (Int)k[i] + 1;
+    return counted(c.with(b, c[b] + (Int(32))1), k, i + 1);
+}
+List(Int(32)) summed(List(Int(32)) c, Int i) {
+    if (i >= c.len()) { return c; }
+    return summed(c.with(i, c[i] + c[i - 1]), i + 1);
+}
+
+type Sorting = { List(Int(32)) at; List(Int(32)) row; };
+Sorting sorted(Sorting s, List(Int(32)) k, Int i) {
+    if (i >= k.len()) { return s; }
+    Int b = (Int)k[i];
+    Int p = (Int)s.at[b];
+    return sorted(Sorting { .at = s.at.with(b, (Int(32))(p + 1)), .row = s.row.with(p, (Int(32))i) }, k, i + 1);
+}
+
+/// The grid of these places, in buckets of `1 / per` metres. `per` is a
+/// power of two, so that the buckets line up from sector to sector.
+pub Grid grid_of(Float(32) per, List(Int(32)) sector, List(Float(32)) x, List(Float(32)) z) {
+    ListBuf(Int(32)) none = ListBuf();
+    List(Int(32)) k = keys(per, sector, x, z, 0, none);
+    ListBuf(Int(32)) none1 = ListBuf();
+    List(Int(32)) c = summed(counted(zeros(grid_side() * grid_side() + 1, none1), k, 0), 1);
+    ListBuf(Int(32)) none2 = ListBuf();
+    Sorting s = sorted(Sorting { .at = c, .row = zeros(k.len(), none2) }, k, 0);
+    return Grid { .start = c, .row = s.row, .per = per };
+}
+
+List(Int) from_bucket(Grid g, Place at, Float(32) far, List(Int(32)) sector, List(Float(32)) x, List(Float(32)) z, Int p, Int end, List(Int) out) {
+    if (p >= end) { return out; }
+    Int r = (Int)g.row[p];
+    Gap d = gap(at.sector, at.x, at.z, sector[r], x[r], z[r]);
+    if (d.x * d.x + d.z * d.z > far) { return from_bucket(g, at, far, sector, x, z, p + 1, end, out); }
+    return from_bucket(g, at, far, sector, x, z, p + 1, end, out.concat([r]));
+}
+
+List(Int) from_square(Grid g, Place at, Float(32) far, List(Int(32)) sector, List(Float(32)) x, List(Float(32)) z, Int bx, Int bz, Int w, Int h, Int i, List(Int) out) {
+    if (i >= w * h) { return out; }
+    Int b = bucket(bx + i % w, bz + i / w);
+    return from_square(g, at, far, sector, x, z, bx, bz, w, h, i + 1, from_bucket(g, at, far, sector, x, z, (Int)g.start[b], (Int)g.start[b + 1], out));
+}
+
+/// The rows within `radius` metres of a place, lowest first. The columns are
+/// those the grid was made from.
+pub List(Int) grid_near(Grid g, Place at, Float(32) radius, List(Int(32)) sector, List(Float(32)) x, List(Float(32)) z) {
+    if (!(radius >= fl(0.0))) { return []; }
+    Float(32) r = clamp(radius, fl(0.0), fl(65536.0));
+    // the little more is for places that rounding put over a bucket's edge
+    Int reach = (Int)(r * g.per + fl(0.01)) + 1;
+    // no bucket twice: 128 on a side is all of them
+    Int w = min(reach * 2 + 1, grid_side());
+    Int bx = grid_x(g.per, at.sector, at.x) - reach;
+    Int bz = grid_z(g.per, at.sector, at.z) - reach;
+    return sort(from_square(g, at, r * r, sector, x, z, bx, bz, w, w, 0, []));
+}

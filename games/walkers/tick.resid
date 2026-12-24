@@ -1,0 +1,44 @@
+// The schedule: the one function that holds the World (DESIGN.md §3.1). It
+// takes the World apart, hands each column to the system that owns it and
+// puts the results back. Every system is imported with no capability at all,
+// so the compiler proves that it only computes.
+import "../../engine/num.resid" @requires();
+import "../../engine/ids.resid" @requires();
+import "../../engine/table.resid" @requires();
+import "../../engine/grid.resid" @requires();
+import "../../engine/replay.resid" @requires();
+import "world.resid" @requires();
+import "think.resid" @requires();
+import "avoid.resid" @requires();
+import "throw.resid" @requires();
+import "move.resid" @requires();
+import "strike.resid" @requires();
+
+List(NewPerson) others_come(Int seed, Int tick, List(Int) fallen, Int i, List(NewPerson) out) {
+    if (i >= fallen.len()) { return out; }
+    return others_come(seed, tick, fallen, i + 1, out.concat([NewPerson { .at = anywhere(seed, tick, fallen[i], 4), .to = anywhere(seed, tick, fallen[i], 6) }]));
+}
+
+/// The world one tick on. `size` is the rows a piece holds, 0 for one thread
+/// and no pieces; the world does not depend on it.
+pub World tick(World w, Input input, Int size) {
+    Int now = w.tick + 1;
+    People p = w.people;
+    Bolts b = w.bolts;
+
+    Mind m1 = think(p.mind, Thinking { .seed = w.seed, .tick = now, .player = row_of(w.people_slots, w.player), .input = input, .at = p.at, .id = p.id }, size);
+    Grid g = grid_of(fl(0.25), p.at.sector, p.at.x, p.at.z);
+    Speed v = avoid(Speed { .vx = m1.vx, .vz = m1.vz }, Around { .grid = g, .at = p.at }, size);
+    Thrown thrown = throw_bolts(p.cool, Aiming { .tick = now, .grid = g, .at = p.at, .id = p.id }, size);
+
+    Where flown = move(b.at, Steps { .vx = b.vx, .vz = b.vz }, 0);
+    Struck s = strike(b.left, b.id, b.from, flown, Targets { .grid = g, .at = p.at, .id = p.id });
+    Suffered h = suffer(p.health, w.people_slots, s.harm, 0, []);
+    Where at = move(p.at, Steps { .vx = v.vx, .vz = v.vz }, size);
+
+    Mind m2 = Mind { .vx = v.vx, .vz = v.vz, .sector = m1.sector, .x = m1.x, .z = m1.z, .wait = m1.wait };
+    Changed(People) p2 = restructure(People { .id = p.id, .at = at, .mind = m2, .health = h.health, .cool = thrown.cool }, w.people_slots, h.fallen, others_come(w.seed, now, h.fallen, 0, []));
+    Changed(Bolts) b2 = restructure(Bolts { .id = b.id, .from = b.from, .at = flown, .vx = b.vx, .vz = b.vz, .left = s.left }, w.bolt_slots, s.spent, thrown.bolts);
+
+    return World { .seed = w.seed, .tick = now, .player = w.player, .fallen = w.fallen + h.fallen.len(), .people = p2.rows, .people_slots = p2.slots, .bolts = b2.rows, .bolt_slots = b2.slots };
+}

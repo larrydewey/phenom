@@ -1,0 +1,119 @@
+// Places. A place is a sector, one square of the world, and an offset in
+// metres from the sector's middle (DESIGN.md §6). A 32-bit offset is exact to
+// 0.03 mm in any sector, so a place far from the origin is as good as one near
+// it.
+//
+// A sector is 1,024 m wide, not 1,000: moving an offset into the next sector
+// is then exact, and cells of 128 m fit in one. The world is 4,096 sectors on
+// each side, numbered from its south-west corner.
+//
+// Two offsets may only be compared through `gap`, which knows their sectors.
+import "num.resid";
+
+/// One place. In a table it is three columns.
+type Place = { Int(32) sector; Float(32) x; Float(32) z; };
+
+/// The way from one place to another, in metres.
+type Gap = { Float(32) x; Float(32) z; };
+
+/// The width of a sector in metres.
+pub Float(32) sector_side() { return fl(1024.0); }
+
+Int across() { return 4096; }
+
+/// The sector at column x and row z of the world, each 0 to 4,095.
+pub Int(32) sector_at(Int x, Int z) { return (Int(32))(min(max(z, 0), across() - 1) * across() + min(max(x, 0), across() - 1)); }
+
+/// The world's column a sector lies in.
+pub Int sector_x(Int(32) s) { return (Int)s & 4095; }
+
+/// The world's row a sector lies in.
+pub Int sector_z(Int(32) s) { return ((Int)s >> 12) & 4095; }
+
+/// The way from a to b. Exact between neighbours up to the offsets' own
+/// rounding; between far sectors it is as good as a 32-bit float can say.
+pub Gap gap(Int(32) sa, Float(32) xa, Float(32) za, Int(32) sb, Float(32) xb, Float(32) zb) {
+    if (sa == sb) { return Gap { .x = xb - xa, .z = zb - za }; }
+    return Gap {
+        .x = (xb - xa) + (Float(32))(sector_x(sb) - sector_x(sa)) * sector_side(),
+        .z = (zb - za) + (Float(32))(sector_z(sb) - sector_z(sa)) * sector_side()
+    };
+}
+
+// An entity changes sector 16 m past the edge, so one that walks along a
+// border does not flicker between two.
+Float(32) edge() { return fl(528.0); }
+
+// How many sectors an offset has left its own by.
+Int beyond(Float(32) v) {
+    if (v >= fl(0.0) - edge() && v <= edge()) { return 0; }
+    return (Int)floor((Float)v / 1024.0 + 0.5);
+}
+
+Float floor(Float v) { Float t = (Float)((Int)v); return if (t > v) { t - 1.0 } else { t }; }
+
+// One axis: a sector's number and an offset, moved into the sector the
+// offset now lies in. At the world's edge the offset stops.
+type Axis = { Int at; Float(32) v; };
+Axis settled(Int at, Float(32) v) {
+    Int by = beyond(v);
+    if (by == 0) { return Axis { .at = at, .v = v }; }
+    Int to = at + by;
+    if (to < 0) { return Axis { .at = 0, .v = fl(-528.0) }; }
+    if (to >= across()) { return Axis { .at = across() - 1, .v = edge() }; }
+    return Axis { .at = to, .v = v - (Float(32))by * sector_side() };
+}
+
+/// A place whose offsets may have left its sector, in the sector it is now
+/// in. At the edge of the world it stops. The offsets are within 2^40.
+pub Place settle(Int(32) s, Float(32) x, Float(32) z) {
+    if (beyond(x) == 0 && beyond(z) == 0) { return Place { .sector = s, .x = x, .z = z }; }
+    Axis a = settled(sector_x(s), x);
+    Axis b = settled(sector_z(s), z);
+    return Place { .sector = sector_at(a.at, b.at), .x = a.v, .z = b.v };
+}
+
+/// The number of the strip of `1 / per` metres a place lies in along one
+/// axis, counted across the whole world. `sector` is its column or row.
+pub Int strip(Int sector, Float(32) v, Float(32) per) {
+    // the middle of a sector is 1,536 m from a point that no offset is below
+    return (Int)((v + fl(1536.0)) * per) + (Int)((Float(32))sector * sector_side() * per);
+}
+
+test "a gap crosses sectors" {
+    Gap g = gap(sector_at(5, 5), fl(510.0), fl(-3.0), sector_at(6, 4), fl(-510.0), fl(3.0));
+    expect((Float)g.x).toEqual(4.0);
+    expect((Float)g.z).toEqual(-1018.0);
+}
+
+test "settling is exact and does not flicker at a border" {
+    Place a = settle(sector_at(5, 5), fl(520.25), fl(0.5));
+    expect((Int)a.sector).toEqual((Int)sector_at(5, 5));
+    Place b = settle(sector_at(5, 5), fl(528.5), fl(-530.0));
+    expect((Int)b.sector).toEqual((Int)sector_at(6, 4));
+    expect((Float)b.x).toEqual(-495.5);
+    expect((Float)b.z).toEqual(494.0);
+    Place c = settle(b.sector, b.x, b.z);
+    expect((Int)c.sector).toEqual((Int)b.sector);
+}
+
+test "a jump over several sectors" {
+    Place a = settle(sector_at(5, 5), fl(3100.0), fl(-2100.0));
+    expect((Int)a.sector).toEqual((Int)sector_at(8, 3));
+    expect((Float)a.x).toEqual(28.0);
+    expect((Float)a.z).toEqual(-52.0);
+}
+
+test "the edge of the world holds" {
+    Place a = settle(sector_at(0, 4095), fl(-600.0), fl(99999.0));
+    expect((Int)a.sector).toEqual((Int)sector_at(0, 4095));
+    expect((Float)a.x).toEqual(-528.0);
+    expect((Float)a.z).toEqual(528.0);
+}
+
+test "strips run on across a border" {
+    Float(32) q = fl(0.25);
+    expect(strip(6, fl(-512.0), q) - strip(5, fl(511.9), q)).toEqual(1);
+    expect(strip(6, fl(-512.0), q)).toEqual(strip(5, fl(512.0), q));
+    expect(strip(0, fl(-528.0), q) >= 0).toEqual(true);
+}
