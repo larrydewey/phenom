@@ -1,0 +1,387 @@
+// JPEG (ITU T.81), baseline and extended with 8 bits: what cameras and
+// Blender write by default. Progressive, lossless and arithmetic-coded ones
+// are refused by name. The arithmetic is libjpeg's slow and exact one, its
+// smooth chroma included, so a picture is what other programs show, bit for
+// bit.
+import "image.resid";
+
+Int be16(List(UInt(8)) b, Int at) { return ((Int)b[at] << 8) | (Int)b[at + 1]; }
+
+/// One colour of the picture. `h` by `v` of its blocks make a unit; `quant`,
+/// `dc` and `ac` are the tables it uses. Its points are `wide` by `high`, its
+/// blocks `across` by `down` with those that fill up units, and its first
+/// block's first coefficient is at `at`.
+type Part = { Int id; Int h; Int v; Int quant; Int wide; Int high; Int across; Int down; Int at; };
+
+/// What the markers said so far. `quants`: 4 tables of 64 (0: not there),
+/// `codes`: 8 of 65,536, see `codes_of`; `adobe` -1: not said.
+type Frame = { Int wide; Int high; Int hm; Int vm; List(Part) parts; List(Int(32)) quants; List(Int(32)) codes; List(Bool) have; Int gap; Int adobe; List(Int(32)) co; List(Bool) seen; Str why; Bool done; };
+
+Frame fail(Frame f, Str why) { return Frame { .wide = f.wide, .high = f.high, .hm = f.hm, .vm = f.vm, .parts = f.parts, .quants = f.quants, .codes = f.codes, .have = f.have, .gap = f.gap, .adobe = f.adobe, .co = [], .seen = f.seen, .why = why, .done = true }; }
+
+List(Int) zigzag() {
+    return [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+        35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63];
+}
+
+// ─── Tables ────────────────────────────────────────────────────────────
+
+List(Int(32)) quant_at(List(UInt(8)) b, Int at, Int wide, Int slot, Int k, List(Int(32)) q) {
+    if (k >= 64) { return q; }
+    Int v = if (wide == 1) { (Int)b[at + k] } else { be16(b, at + k * 2) };
+    return quant_at(b, at, wide, slot, k + 1, q.with(slot * 64 + zigzag()[k], (Int(32))v));
+}
+Frame read_quants(List(UInt(8)) b, Int at, Int stop, Frame f) {
+    if (at >= stop) { return f; }
+    Int wide = ((Int)b[at] >> 4) + 1;
+    Int slot = (Int)b[at] & 15;
+    if (wide > 2 || slot > 3 || at + 1 + 64 * wide > stop) { return fail(f, "a table of steps is wrong"); }
+    List(Int(32)) q = quant_at(b, at + 1, wide, slot, 0, f.quants);
+    return read_quants(b, at + 1 + 64 * wide, stop, Frame { .wide = f.wide, .high = f.high, .hm = f.hm, .vm = f.vm, .parts = f.parts, .quants = q, .codes = f.codes, .have = f.have, .gap = f.gap, .adobe = f.adobe, .co = f.co, .seen = f.seen, .why = "", .done = false });
+}
+
+// Each of the 65,536 beginnings of 16 bits: the value times 32 and the
+// length of the code it starts with, 0 for none.
+Int code_total(List(UInt(8)) b, Int at, Int i, Int n) { return if (i >= 16) { n } else { code_total(b, at, i + 1, n + (Int)b[at + i]) }; }
+type Coded = { List(Int(32)) t; Bool ok; };
+Coded codes_of(List(UInt(8)) b, Int at, Int base, Int len, Int left, Int from, Int k, List(Int(32)) t) {
+    if (left == 0) {
+        if (len >= 16) { return Coded { .t = t, .ok = true }; }
+        return codes_of(b, at, base, len + 1, (Int)b[at + len], from, k, t);
+    }
+    Int span = 1 << (16 - len);
+    // the code of all ones stays free
+    if (from + span > 65535) { return Coded { .t = t, .ok = false }; }
+    return codes_of(b, at, base, len, left - 1, from + span, k + 1, t.fill(base + from, span, (Int(32))((Int)b[at + 16 + k] * 32 + len)));
+}
+Frame huffs(List(UInt(8)) b, Int at, Int stop, Frame f) {
+    if (at >= stop) { return f; }
+    if (at + 17 > stop) { return fail(f, "a table of codes is cut"); }
+    Int kind = (Int)b[at] >> 4;
+    Int slot = (Int)b[at] & 15;
+    Int n = code_total(b, at + 1, 0, 0);
+    if (kind > 1 || slot > 3 || n > 256 || at + 17 + n > stop) { return fail(f, "a table of codes is wrong"); }
+    Int which = kind * 4 + slot;
+    Coded c = codes_of(b, at + 1, which * 65536, 0, 0, 0, 0, f.codes.fill(which * 65536, 65536, (Int(32))0));
+    Frame g = Frame { .wide = f.wide, .high = f.high, .hm = f.hm, .vm = f.vm, .parts = f.parts, .quants = f.quants, .codes = c.t, .have = f.have.with(which, true), .gap = f.gap, .adobe = f.adobe, .co = f.co, .seen = f.seen, .why = "", .done = false };
+    return if (c.ok) { huffs(b, at + 17 + n, stop, g) } else { fail(g, "a table's codes do not fit together") };
+}
+
+// ─── The frame ─────────────────────────────────────────────────────────
+
+Int up(Int a, Int b) { return (a + b - 1) / b; }
+Int most_h(List(UInt(8)) b, Int at, Int n, Int m) { return if (n <= 0) { m } else { most_h(b, at + 3, n - 1, max(m, (Int)b[at + 1] >> 4)) }; }
+Int most_v(List(UInt(8)) b, Int at, Int n, Int m) { return if (n <= 0) { m } else { most_v(b, at + 3, n - 1, max(m, (Int)b[at + 1] & 15)) }; }
+
+type Laid = { List(Part) parts; Int blocks; Str why; };
+Laid laid(List(UInt(8)) b, Int at, Int i, Int n, Int wide, Int high, Int hm, Int vm, List(Part) parts, Int blocks) {
+    if (i >= n) { return Laid { .parts = parts, .blocks = blocks, .why = "" }; }
+    Int h = (Int)b[at + 1] >> 4;
+    Int v = (Int)b[at + 1] & 15;
+    Int q = (Int)b[at + 2];
+    if (h < 1 || v < 1 || h > 4 || v > 4 || q > 3) { return Laid { .parts = parts, .blocks = 0, .why = "a colour is wrong" }; }
+    if (hm % h != 0 || vm % v != 0) { return Laid { .parts = parts, .blocks = 0, .why = "its colours do not lie evenly" }; }
+    Int across = up(wide, 8 * hm) * h;
+    Int down = up(high, 8 * vm) * v;
+    Part p = Part { .id = (Int)b[at], .h = h, .v = v, .quant = q, .wide = up(wide * h, hm), .high = up(high * v, vm), .across = across, .down = down, .at = blocks * 64 };
+    return laid(b, at + 3, i + 1, n, wide, high, hm, vm, parts.concat([p]), blocks + across * down);
+}
+
+Frame framed(List(UInt(8)) b, Int at, Int stop, Frame f) {
+    if (f.parts.len() > 0) { return fail(f, "two pictures in one"); }
+    if (stop - at < 6) { return fail(f, "its head is cut"); }
+    Int n = (Int)b[at + 5];
+    if ((Int)b[at] != 8) { return fail(f, f"{(Int)b[at]} bits a colour"); }
+    Int high = be16(b, at + 1);
+    Int wide = be16(b, at + 3);
+    if (wide < 1 || high < 1 || wide > image_most() || high > image_most()) { return fail(f, f"{wide} by {high} points"); }
+    if (n != 1 && n != 3) { return fail(f, f"{n} colours: only grey and red, green, blue are read"); }
+    if (stop - at != 6 + n * 3) { return fail(f, "its head is of another length"); }
+    // one colour alone has units of one block
+    Int hm = if (n == 1) { max(1, (Int)b[at + 7] >> 4) } else { most_h(b, at + 6, n, 1) };
+    Int vm = if (n == 1) { max(1, (Int)b[at + 7] & 15) } else { most_v(b, at + 6, n, 1) };
+    // at least two bits a block in the file: nothing small may grow without end
+    if (up(wide, 8) * up(high, 8) > b.len() * 4) { return fail(f, "it is cut"); }
+    Laid l = laid(b, at + 6, 0, n, wide, high, hm, vm, [], 0);
+    if (l.why != "") { return fail(f, l.why); }
+    List(Int(32)) none = [];
+    List(Bool) no = [];
+    return Frame { .wide = wide, .high = high, .hm = hm, .vm = vm, .parts = l.parts, .quants = f.quants, .codes = f.codes, .have = f.have, .gap = f.gap, .adobe = f.adobe, .co = none.grow(l.blocks * 64, (Int(32))0), .seen = no.grow(n, false), .why = "", .done = false };
+}
+
+// ─── A scan ────────────────────────────────────────────────────────────
+
+/// A scan's bytes without the zeros put after each 255, eight zeros behind
+/// them, and where each stretch between restarts begins; `next` is the
+/// marker after them.
+type Clean = { List(UInt(8)) b; List(Int) from; Int next; };
+Clean clean(List(UInt(8)) b, Int at, ListBuf(UInt(8)) out, Int n, ListBuf(Int) from) {
+    if (at + 1 < b.len() && b[at] != (UInt(8))255) { return clean(b, at + 1, out.push(b[at]), n + 1, from); }
+    Int m = if (at + 1 < b.len()) { (Int)b[at + 1] } else { 217 };
+    if (m == 0) { return clean(b, at + 2, out.push((UInt(8))255), n + 1, from); }
+    if (m == 255) { return clean(b, at + 1, out, n, from); }
+    if (m >= 208 && m <= 215) { return clean(b, at + 2, out, n, from.push(n)); }
+    UInt(8) z = (UInt(8))0;
+    return Clean { .b = out.push(z).push(z).push(z).push(z).push(z).push(z).push(z).push(z).finish(), .from = from.finish(), .next = min(at, b.len()) };
+}
+
+/// One block of a unit: its part's tables and where it lies. `down`: how far
+/// to the block below, in coefficients.
+type Spot = { Int part; Int dc; Int ac; Int at; Int right; Int down; };
+
+List(Spot) spots_of(Int part, Part p, Int dc, Int ac, Bool alone, Int x, Int y, List(Spot) o) {
+    Int h = if (alone) { 1 } else { p.h };
+    Int v = if (alone) { 1 } else { p.v };
+    if (y >= v) { return o; }
+    if (x >= h) { return spots_of(part, p, dc, ac, alone, 0, y + 1, o); }
+    return spots_of(part, p, dc, ac, alone, x + 1, y, o.concat([Spot { .part = part, .dc = dc * 65536, .ac = (ac + 4) * 65536, .at = p.at + (y * p.across + x) * 64, .right = h * 64, .down = p.across * v * 64 }]));
+}
+
+// 48 bits from bit p on, zeros past the end.
+Int bits(List(UInt(8)) b, Int p) {
+    Int i = p >> 3;
+    if (i + 8 > b.len()) { return 0; }
+    Int w = ((Int)b[i] << 48) | ((Int)b[i + 1] << 40) | ((Int)b[i + 2] << 32) | ((Int)b[i + 3] << 24) | ((Int)b[i + 4] << 16) | ((Int)b[i + 5] << 8) | (Int)b[i + 6];
+    return (w >> (8 - (p & 7))) & 281474976710655;
+}
+// The s bits after the first `skip` of 48, as the number they stand for.
+Int worth(Int w, Int skip, Int s) {
+    if (s == 0) { return 0; }
+    Int v = (w >> (48 - skip - s)) & ((1 << s) - 1);
+    return if (v < (1 << (s - 1))) { v - (1 << s) + 1 } else { v };
+}
+
+type Read = { List(Int(32)) co; Str why; };
+Str broken() { return "its data are damaged"; }
+
+// Every coefficient of a scan: units m, in each block s, in each coefficient
+// k. `last` holds each part's DC before; `t` counts units since a restart,
+// `part` the stretches between restarts.
+Read scan(Clean c, List(Spot) sp, List(Int(32)) codes, Int across, Int units, Int gap, List(Int(32)) co, List(Int) last, Int p, Int m, Int s, Int k, Int base, Int t, Int part) {
+    if (k >= 64) {
+        if (s + 1 < sp.len()) {
+            Spot q = sp[s + 1];
+            return scan(c, sp, codes, across, units, gap, co, last, p, m, s + 1, 0, q.at + (m / across) * q.down + (m % across) * q.right, t, part);
+        }
+        Int stop = if (part + 1 < c.from.len()) { c.from[part + 1] } else { c.b.len() - 8 };
+        if (p > stop * 8) { return Read { .co = co, .why = if (part + 1 < c.from.len()) { broken() } else { "it is cut" } }; }
+        if (m + 1 >= units) { return Read { .co = co, .why = "" }; }
+        Spot q = sp[0];
+        Int next = q.at + ((m + 1) / across) * q.down + ((m + 1) % across) * q.right;
+        if (gap == 0 || t + 1 < gap) { return scan(c, sp, codes, across, units, gap, co, last, p, m + 1, 0, 0, next, t + 1, part); }
+        if (part + 1 >= c.from.len()) { return Read { .co = co, .why = "it is cut" }; }
+        return scan(c, sp, codes, across, units, gap, co, last.fill(0, last.len(), 0), c.from[part + 1] * 8, m + 1, 0, 0, next, 0, part + 1);
+    }
+    Int w = bits(c.b, p);
+    Spot q = sp[s];
+    if (k == 0) {
+        Int e = (Int)codes[q.dc + (w >> 32)];
+        Int len = e & 31;
+        Int size = e >> 5;
+        if (len == 0 || size > 11) { return Read { .co = co, .why = broken() }; }
+        Int v = last[q.part] + worth(w, len, size);
+        if (v < -32768 || v > 32767) { return Read { .co = co, .why = broken() }; }
+        return scan(c, sp, codes, across, units, gap, co.with(base, (Int(32))v), last.with(q.part, v), p + len + size, m, s, 1, base, t, part);
+    }
+    Int e = (Int)codes[q.ac + (w >> 32)];
+    Int len = e & 31;
+    Int size = (e >> 5) & 15;
+    Int run = e >> 9;
+    if (len == 0) { return Read { .co = co, .why = broken() }; }
+    if (size == 0) {
+        // 15 zeros and one more, or nothing further in this block
+        return scan(c, sp, codes, across, units, gap, co, last, p + len, m, s, if (run == 15) { k + 16 } else { 64 }, base, t, part);
+    }
+    if (k + run > 63) { return Read { .co = co, .why = broken() }; }
+    return scan(c, sp, codes, across, units, gap, co.with(base + zigzag()[k + run], (Int(32))worth(w, len, size)), last, p + len + size, m, s, k + run + 1, base, t, part);
+}
+
+Int part_of(List(Part) ps, Int id, Int i) { return if (i >= ps.len()) { -1 } else { if (ps[i].id == id) { i } else { part_of(ps, id, i + 1) } }; }
+
+type Chosen = { List(Spot) spots; List(Bool) seen; Int only; Str why; };
+Chosen chosen(List(UInt(8)) b, Int at, Int i, Int n, Frame f, Chosen c) {
+    if (i >= n) { return c; }
+    Int p = part_of(f.parts, (Int)b[at + i * 2], 0);
+    Int dc = (Int)b[at + i * 2 + 1] >> 4;
+    Int ac = (Int)b[at + i * 2 + 1] & 15;
+    if (p < 0 || dc > 3 || ac > 3 || !f.have[dc] || !f.have[ac + 4]) { return Chosen { .spots = [], .seen = c.seen, .only = 0, .why = "a scan asks for what is not there" }; }
+    if (c.seen[p]) { return Chosen { .spots = [], .seen = c.seen, .only = 0, .why = "a colour comes twice" }; }
+    return chosen(b, at, i + 1, n, f, Chosen { .spots = spots_of(p, f.parts[p], dc, ac, n == 1, 0, 0, c.spots), .seen = c.seen.with(p, true), .only = p, .why = "" });
+}
+
+type Scanned = { Frame f; Int next; };
+Scanned scanned(List(UInt(8)) b, Int at, Int stop, Frame f) {
+    Int n = if (stop > at) { (Int)b[at] } else { 0 };
+    if (f.parts.len() == 0 || n < 1 || n > f.parts.len() || stop - at != 4 + n * 2) { return Scanned { .f = fail(f, "a scan's head is wrong"), .next = stop }; }
+    Chosen c = chosen(b, at + 1, 0, n, f, Chosen { .spots = [], .seen = f.seen, .only = 0, .why = "" });
+    if (c.why != "") { return Scanned { .f = fail(f, c.why), .next = stop }; }
+    ListBuf(Int) from = ListBuf();
+    Clean k = clean(b, stop, ListBuf(), 0, from.push(0));
+    Part o = f.parts[c.only];
+    Int across = if (n == 1) { up(o.wide, 8) } else { up(f.wide, 8 * f.hm) };
+    Int down = if (n == 1) { up(o.high, 8) } else { up(f.high, 8 * f.vm) };
+    Read r = scan(k, c.spots, f.codes, across, across * down, f.gap, f.co, zeros(f.parts.len()), 0, 0, 0, 0, c.spots[0].at, 0, 0);
+    Frame g = Frame { .wide = f.wide, .high = f.high, .hm = f.hm, .vm = f.vm, .parts = f.parts, .quants = f.quants, .codes = f.codes, .have = f.have, .gap = f.gap, .adobe = f.adobe, .co = r.co, .seen = c.seen, .why = "", .done = all_seen(c.seen, 0) };
+    return Scanned { .f = if (r.why == "") { g } else { fail(g, r.why) }, .next = k.next };
+}
+Bool all_seen(List(Bool) s, Int i) { return if (i >= s.len()) { true } else { if (!s[i]) { false } else { all_seen(s, i + 1) } }; }
+List(Int) zeros(Int n) { List(Int) none = []; return none.grow(n, 0); }
+
+// ─── Markers ───────────────────────────────────────────────────────────
+
+Frame markers(List(UInt(8)) b, Int at, Frame f) {
+    if (f.done) { return f; }
+    if (at + 4 > b.len()) { return fail(f, "it is cut"); }
+    if (b[at] != (UInt(8))255) { return fail(f, f"no marker at byte {at}"); }
+    Int m = (Int)b[at + 1];
+    if (m == 255) { return markers(b, at + 1, f); }
+    if (m == 217) { return fail(f, "it ends before its picture"); }
+    Int stop = at + 2 + be16(b, at + 2);
+    if (stop < at + 4 || stop > b.len()) { return fail(f, "it is cut"); }
+    Int from = at + 4;
+    if (m == 219) { return markers(b, stop, read_quants(b, from, stop, f)); }
+    if (m == 196) { return markers(b, stop, huffs(b, from, stop, f)); }
+    if (m == 192 || m == 193) { return markers(b, stop, framed(b, from, stop, f)); }
+    if (m == 194) { return fail(f, "it is progressive: save it as a baseline JPEG"); }
+    if (m > 194 && m < 208 && m != 200) { return fail(f, "it is packed in a way hardly any JPEG is"); }
+    if (m == 218) {
+        Scanned s = scanned(b, from, stop, f);
+        return markers(b, s.next, s.f);
+    }
+    if (m == 221) {
+        if (stop - from != 2) { return fail(f, "a restart marker is wrong"); }
+        return markers(b, stop, Frame { .wide = f.wide, .high = f.high, .hm = f.hm, .vm = f.vm, .parts = f.parts, .quants = f.quants, .codes = f.codes, .have = f.have, .gap = be16(b, from), .adobe = f.adobe, .co = f.co, .seen = f.seen, .why = "", .done = false });
+    }
+    // "Adobe": whether the colours are red, green, blue as they stand
+    if (m == 238 && stop - from >= 12 && be16(b, from) == 16740 && be16(b, from + 2) == 28514) {
+        return markers(b, stop, Frame { .wide = f.wide, .high = f.high, .hm = f.hm, .vm = f.vm, .parts = f.parts, .quants = f.quants, .codes = f.codes, .have = f.have, .gap = f.gap, .adobe = (Int)b[from + 11], .co = f.co, .seen = f.seen, .why = "", .done = false });
+    }
+    if (m >= 224 || m == 0) { return if (m == 0) { fail(f, f"no marker at byte {at}") } else { markers(b, stop, f) }; }
+    return fail(f, f"a marker no reader here knows, at byte {at}");
+}
+
+// ─── From waves to points ──────────────────────────────────────────────
+
+UInt(8) level(Int v) { return (UInt(8))(max(0, min(255, v + 128))); }
+
+// Loeffler, Ligtenberg and Moschytz's transform as libjpeg's jidctint does it:
+// step 0 to 7 a column into `ws`, 8 to 15 a row into the plane.
+List(UInt(8)) plane(List(Int(32)) co, List(Int(32)) q, Part p, List(Int) ws, List(UInt(8)) out, Int block, Int step) {
+    if (step >= 16) { return if (block + 1 >= p.across * p.down) { out } else { plane(co, q, p, ws, out, block + 1, 0) }; }
+    Bool col = step < 8;
+    Int c = p.at + block * 64 + step;
+    Int g = p.quant * 64 + step;
+    Int r = (step - 8) * 8;
+    Int i0 = if (col) { (Int)co[c] * (Int)q[g] } else { ws[r] };
+    Int i1 = if (col) { (Int)co[c + 8] * (Int)q[g + 8] } else { ws[r + 1] };
+    Int i2 = if (col) { (Int)co[c + 16] * (Int)q[g + 16] } else { ws[r + 2] };
+    Int i3 = if (col) { (Int)co[c + 24] * (Int)q[g + 24] } else { ws[r + 3] };
+    Int i4 = if (col) { (Int)co[c + 32] * (Int)q[g + 32] } else { ws[r + 4] };
+    Int i5 = if (col) { (Int)co[c + 40] * (Int)q[g + 40] } else { ws[r + 5] };
+    Int i6 = if (col) { (Int)co[c + 48] * (Int)q[g + 48] } else { ws[r + 6] };
+    Int i7 = if (col) { (Int)co[c + 56] * (Int)q[g + 56] } else { ws[r + 7] };
+    Int e1 = (i2 + i6) * 4433;
+    Int e2 = e1 - i6 * 15137;
+    Int e3 = e1 + i2 * 6270;
+    Int s0 = (i0 + i4) << 13;
+    Int s1 = (i0 - i4) << 13;
+    Int a0 = s0 + e3;
+    Int a3 = s0 - e3;
+    Int a1 = s1 + e2;
+    Int a2 = s1 - e2;
+    Int z5 = (i7 + i3 + i5 + i1) * 9633;
+    Int z1 = (i7 + i1) * -7373;
+    Int z2 = (i5 + i3) * -20995;
+    Int z3 = (i7 + i3) * -16069 + z5;
+    Int z4 = (i5 + i1) * -3196 + z5;
+    Int o0 = i7 * 2446 + z1 + z3;
+    Int o1 = i5 * 16819 + z2 + z4;
+    Int o2 = i3 * 25172 + z2 + z3;
+    Int o3 = i1 * 12299 + z1 + z4;
+    if (col) {
+        List(Int) w1 = ws.with(step, (a0 + o3 + 1024) >> 11).with(step + 56, (a0 - o3 + 1024) >> 11).with(step + 8, (a1 + o2 + 1024) >> 11).with(step + 48, (a1 - o2 + 1024) >> 11);
+        return plane(co, q, p, w1.with(step + 16, (a2 + o1 + 1024) >> 11).with(step + 40, (a2 - o1 + 1024) >> 11).with(step + 24, (a3 + o0 + 1024) >> 11).with(step + 32, (a3 - o0 + 1024) >> 11), out, block, step + 1);
+    }
+    Int at = ((block / p.across) * 8 + step - 8) * p.across * 8 + (block % p.across) * 8;
+    List(UInt(8)) x1 = out.with(at, level((a0 + o3 + 131072) >> 18)).with(at + 1, level((a1 + o2 + 131072) >> 18)).with(at + 2, level((a2 + o1 + 131072) >> 18)).with(at + 3, level((a3 + o0 + 131072) >> 18));
+    return plane(co, q, p, ws, x1.with(at + 4, level((a3 - o0 + 131072) >> 18)).with(at + 5, level((a2 - o1 + 131072) >> 18)).with(at + 6, level((a1 - o2 + 131072) >> 18)).with(at + 7, level((a0 - o3 + 131072) >> 18)), block, step + 1);
+}
+
+// ─── Chroma as wide as the picture ─────────────────────────────────────
+
+Int side(Int i, Int by, Int last) { return max(0, min(last, i + by)); }
+
+// Points twice as wide: three parts the nearest, one the next.
+ListBuf(UInt(8)) wide_row(List(UInt(8)) s, Int at, Int last, Int x, Int wide, ListBuf(UInt(8)) o) {
+    if (x >= wide) { return o; }
+    Int i = x >> 1;
+    Int c = (Int)s[at + i];
+    Bool odd = (x & 1) == 1;
+    Int j = if (odd) { i + 1 } else { i - 1 };
+    Int v = if (j < 0 || j > last) { c } else { (c * 3 + (Int)s[at + j] + (if (odd) { 2 } else { 1 })) >> 2 };
+    return wide_row(s, at, last, x + 1, wide, o.push((UInt(8))v));
+}
+// Twice as wide and twice as high; `near` is the row next to it.
+ListBuf(UInt(8)) both_row(List(UInt(8)) s, Int at, Int near, Int last, Int x, Int wide, ListBuf(UInt(8)) o) {
+    if (x >= wide) { return o; }
+    Int i = x >> 1;
+    Int c = (Int)s[at + i] * 3 + (Int)s[near + i];
+    Bool odd = (x & 1) == 1;
+    Int j = if (odd) { i + 1 } else { i - 1 };
+    Int by = if (odd) { 7 } else { 8 };
+    Int v = if (j < 0 || j > last) { (c * 4 + by) >> 4 } else { (c * 3 + (Int)s[at + j] * 3 + (Int)s[near + j] + by) >> 4 };
+    return both_row(s, at, near, last, x + 1, wide, o.push((UInt(8))v));
+}
+ListBuf(UInt(8)) high_row(List(UInt(8)) s, Int at, Int near, Int by, Int x, Int wide, ListBuf(UInt(8)) o) { return if (x >= wide) { o } else { high_row(s, at, near, by, x + 1, wide, o.push((UInt(8))(((Int)s[at + x] * 3 + (Int)s[near + x] + by) >> 2))) }; }
+ListBuf(UInt(8)) same_row(List(UInt(8)) s, Int at, Int times, Int x, Int wide, ListBuf(UInt(8)) o) { return if (x >= wide) { o } else { same_row(s, at, times, x + 1, wide, o.push(s[at + x / times])) }; }
+
+List(UInt(8)) spread(List(UInt(8)) s, Part p, Frame f, Int y, ListBuf(UInt(8)) o) {
+    if (y >= f.high) { return o.finish(); }
+    Int th = f.hm / p.h;
+    Int tv = f.vm / p.v;
+    Int row = p.across * 8;
+    Int at = (y / tv) * row;
+    Int near = side(y / tv, if (y % 2 == 0) { -1 } else { 1 }, p.high - 1) * row;
+    Bool fancy = p.wide > 2;
+    if (th == 2 && tv == 1 && fancy) { return spread(s, p, f, y + 1, wide_row(s, at, p.wide - 1, 0, f.wide, o)); }
+    if (th == 2 && tv == 2 && fancy) { return spread(s, p, f, y + 1, both_row(s, at, near, p.wide - 1, 0, f.wide, o)); }
+    if (th == 1 && tv == 2) { return spread(s, p, f, y + 1, high_row(s, at, near, if (y % 2 == 0) { 1 } else { 2 }, 0, f.wide, o)); }
+    return spread(s, p, f, y + 1, same_row(s, at, th, 0, f.wide, o));
+}
+
+List(UInt(8)) channel(Frame f, Int i) {
+    Part p = f.parts[i];
+    List(UInt(8)) none = [];
+    List(UInt(8)) s = plane(f.co, f.quants, p, zeros(64), none.grow(p.across * p.down * 64, (UInt(8))0), 0, 0);
+    return spread(s, p, f, 0, ListBuf());
+}
+
+UInt(8) held(Int v) { return (UInt(8))(max(0, min(255, v))); }
+List(UInt(8)) coloured(List(UInt(8)) y, List(UInt(8)) cb, List(UInt(8)) cr, Int i, ListBuf(UInt(8)) o) {
+    if (i >= y.len()) { return o.finish(); }
+    Int l = (Int)y[i];
+    Int b = (Int)cb[i] - 128;
+    Int r = (Int)cr[i] - 128;
+    return coloured(y, cb, cr, i + 1, o.push(held(l + ((91881 * r + 32768) >> 16))).push(held(l + ((32768 - 22554 * b - 46802 * r) >> 16))).push(held(l + ((116130 * b + 32768) >> 16))));
+}
+List(UInt(8)) woven(List(UInt(8)) r, List(UInt(8)) g, List(UInt(8)) b, Int i, ListBuf(UInt(8)) o) { return if (i >= r.len()) { o.finish() } else { woven(r, g, b, i + 1, o.push(r[i]).push(g[i]).push(b[i])) }; }
+
+/// Whether these bytes begin as a JPEG does.
+pub Bool jpeg_is(List(UInt(8)) b) { return b.len() >= 3 && (Int)b[0] == 255 && (Int)b[1] == 216 && (Int)b[2] == 255; }
+
+/// The picture in a JPEG file, or why there is none.
+pub Result(Image, Str) jpeg_read(List(UInt(8)) b) {
+    if (!jpeg_is(b)) { return Err("not a JPEG"); }
+    List(Int(32)) none = [];
+    List(Bool) no = [];
+    Frame f = markers(b, 2, Frame { .wide = 0, .high = 0, .hm = 1, .vm = 1, .parts = [], .quants = none.grow(256, (Int(32))0), .codes = none.grow(524288, (Int(32))0), .have = no.grow(8, false), .gap = 0, .adobe = -1, .co = [], .seen = [], .why = "", .done = false });
+    if (f.why != "") { return Err(f.why); }
+    if (steps_missing(f, 0)) { return Err("a table of steps is not there"); }
+    if (f.parts.len() == 1) { return Ok(Image { .wide = f.wide, .high = f.high, .ways = 1, .px = channel(f, 0) }); }
+    List(UInt(8)) c0 = channel(f, 0);
+    List(UInt(8)) c1 = channel(f, 1);
+    List(UInt(8)) c2 = channel(f, 2);
+    Bool rgb = f.adobe == 0;
+    return Ok(Image { .wide = f.wide, .high = f.high, .ways = 3, .px = if (rgb) { woven(c0, c1, c2, 0, ListBuf()) } else { coloured(c0, c1, c2, 0, ListBuf()) } });
+}
+Bool steps_missing(Frame f, Int i) { return if (i >= f.parts.len()) { false } else { if (f.quants[f.parts[i].quant * 64] == (Int(32))0) { true } else { steps_missing(f, i + 1) } }; }

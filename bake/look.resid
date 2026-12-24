@@ -1,0 +1,122 @@
+// look FILE...: what the baker's readers make of each file, with the SHA-256
+// of what was read: a line for a picture, some for a model. For checking them
+// against others (tests/bake/).
+import "image.resid";
+import "png.resid";
+import "jpeg.resid";
+import "json.resid";
+import "gltf.resid";
+import "../engine/bytes.resid";
+import "../engine/save.resid";
+import "sha256g.resid";
+import "crypto.resid";
+
+Str hexd(Int v) { return str_slice("0123456789abcdef", v, v + 1); }
+Str hexes(List(UInt(8)) b, Int i, StrBuf o) { return if (i >= b.len()) { o.finish() } else { hexes(b, i + 1, o.push(hexd((Int)b[i] >> 4) + hexd((Int)b[i] & 15))) }; }
+Str sum(List(UInt(8)) b) { return hexes(sha256g(b), 0, StrBuf()); }
+
+// A column: how many, and the sum of its bytes.
+List(UInt(8)) fbytes(List(Float(32)) v, Int i, ListBuf(UInt(8)) o) { return if (i >= v.len()) { o.finish() } else { fbytes(v, i + 1, put(o, float_bits(v[i]), 4)) }; }
+List(UInt(8)) ibytes(List(Int(32)) v, Int i, ListBuf(UInt(8)) o) { return if (i >= v.len()) { o.finish() } else { ibytes(v, i + 1, put(o, (Int)v[i], 4)) }; }
+Str fs(List(Float(32)) v) { return if (v.len() == 0) { "-" } else { f"{v.len()}:{str_slice(sum(fbytes(v, 0, ListBuf())), 0, 16)}" }; }
+Str is(List(Int(32)) v) { return if (v.len() == 0) { "-" } else { f"{v.len()}:{str_slice(sum(ibytes(v, 0, ListBuf())), 0, 16)}" }; }
+Str few_bits(List(Float(32)) v, Int i, Str o) { return if (i >= v.len()) { o } else { few_bits(v, i + 1, o + (if (i == 0) { "" } else { "," }) + f"{float_bits(v[i])}") }; }
+
+@requires(terminal)
+Int parts(List(Surface) p, Int i) {
+    if (i >= p.len()) { return 0; }
+    Surface x = p[i];
+    println(f"part {x.mesh} {x.material} {x.corners} at {fs(x.at)} out {fs(x.out)} along {fs(x.along)} uv {uvs(x.uv, 0, "")}tint {fs(x.tint)} joints {is(x.joints)} weights {fs(x.weights)} tris {is(x.tris)} shapes {shapes(x.shapes, 0, "")}");
+    return parts(p, i + 1);
+}
+Str uvs(List(List(Float(32))) u, Int i, Str o) { return if (i >= u.len()) { o } else { uvs(u, i + 1, o + fs(u[i]) + " ") }; }
+Str shapes(List(Shape) u, Int i, Str o) { return if (i >= u.len()) { o } else { shapes(u, i + 1, o + fs(u[i].at) + "/" + fs(u[i].out) + " ") }; }
+Str picture(Pic p) { return if (p.image < 0) { "-" } else { f"{p.image}/{p.uv}/{p.edge_u}{p.edge_v}/{few_bits(p.move, 0, "")}" }; }
+@requires(terminal)
+Int matters(List(Matter) ms, Int i) {
+    if (i >= ms.len()) { return 0; }
+    Matter m = ms[i];
+    println(f"matter {m.name} | {m.gloss} {few_bits(m.color, 0, "")} {picture(m.colors)} {float_bits(m.metal)} {float_bits(m.rough)} {picture(m.roughs)} {few_bits(m.shine, 0, "")} {picture(m.shines)} {picture(m.bumps)} {float_bits(m.bump)} {picture(m.shades)} {float_bits(m.shade)} {few_bits(m.glow, 0, "")} {picture(m.glows)} {m.cover} {float_bits(m.cut)} {m.both} {m.flat} {float_bits(m.coat)} {float_bits(m.through)} {float_bits(m.bend)}");
+    return matters(ms, i + 1);
+}
+@requires(terminal)
+Int nodes(List(Node) ns, Int i) {
+    if (i >= ns.len()) { return 0; }
+    println(f"node {ns[i].name} | {ns[i].parent} {ns[i].mesh} {ns[i].skin} {few_bits(ns[i].stands, 0, "")}");
+    return nodes(ns, i + 1);
+}
+@requires(terminal)
+Int skins(List(Skin) ss, Int i) {
+    if (i >= ss.len()) { return 0; }
+    println(f"skin {ss[i].name} | {ss[i].joints} {fs(ss[i].into)}");
+    return skins(ss, i + 1);
+}
+@requires(terminal)
+Int tracks(List(Track) ts, Int i) {
+    if (i >= ts.len()) { return 0; }
+    println(f"track {ts[i].node} {ts[i].what} {ts[i].jump} {ts[i].ways} {fs(ts[i].when)} {fs(ts[i].to)}");
+    return tracks(ts, i + 1);
+}
+@requires(terminal)
+Int clips(List(Clip) cs, Int i) {
+    if (i >= cs.len()) { return 0; }
+    println(f"clip {cs[i].name} | {cs[i].tracks.len()}");
+    Int _t = tracks(cs[i].tracks, 0);
+    return clips(cs, i + 1);
+}
+@requires(terminal)
+Int images(List(Held) hs, Int i) {
+    if (i >= hs.len()) { return 0; }
+    println(f"image {hs[i].file} {hs[i].from} {hs[i].to}");
+    return images(hs, i + 1);
+}
+@requires(terminal)
+Int model(Str name, Model m) {
+    println(name + f"\tmodel {m.meshes}");
+    Int _a = parts(m.parts, 0);
+    Int _b = nodes(m.nodes, 0);
+    Int _c = matters(m.matters, 0);
+    Int _d = skins(m.skins, 0);
+    Int _e = clips(m.clips, 0);
+    return images(m.images, 0);
+}
+@requires(terminal)
+Int say(Str name, Result(Model, Str) r) {
+    return match r { Ok(m) => model(name, m), Err(e) => refused(name, e) };
+}
+@requires(terminal)
+Int refused(Str name, Str why) {
+    println(name + "\trefused: " + why);
+    return 0;
+}
+
+Str look(List(UInt(8)) b) {
+    return match (if (jpeg_is(b)) { jpeg_read(b) } else { png_read(b) }) {
+        Ok(i) => f"{i.wide} {i.high} {i.ways} {sum(i.px)}",
+        Err(e) => "refused: " + e
+    };
+}
+
+Result(Model, Str) whole(List(UInt(8)) b) { return match glb_read(b) { Ok(g) => gltf_read(g.j, g.bin), Err(e) => Err(e) }; }
+Int slash(Str s, Int i) { return if (i <= 0 || str_char_at(s, i - 1) == 47) { i } else { slash(s, i - 1) }; }
+@requires(filesystem(readonly))
+Result(Model, Str) beside(Str f) {
+    Str dir = str_slice(f, 0, slash(f, str_len(f)));
+    return match json_read(filesystem.read_bytes_u8(f)) {
+        Err(e) => Err(e),
+        Ok(j) => match gltf_buffer(j) { Err(e) => Err(e), Ok(n) => gltf_read(j, if (n == "") { [] } else { filesystem.read_bytes_u8(dir + n) }) }
+    };
+}
+
+@requires(args, filesystem(readonly), terminal)
+Int each(Int i) {
+    Str f = args.get(i);
+    if (f == "") { return 0; }
+    if (str_ends_with(f, ".gltf")) { Int _g = say(f, beside(f)); return each(i + 1); }
+    List(UInt(8)) b = filesystem.read_bytes_u8(f);
+    if (glb_is(b)) { Int _m = say(f, whole(b)); return each(i + 1); }
+    println(f + "\t" + look(b));
+    return each(i + 1);
+}
+@requires(args, filesystem(readonly), terminal)
+Int main() { return each(1); }

@@ -10,7 +10,7 @@ ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 
 # The tests beside the code, and those over several modules.
-for f in $(grep -lE '^test "' engine/*.resid games/*/*.resid tests/*_test.resid); do
+for f in $(grep -lE '^test "' engine/*.resid bake/*.resid games/*/*.resid tests/*_test.resid); do
     if "$RESIDC" test "$PWD/$f" --testbin-dir "$W" > "$W/log" 2>&1; then ok; else bad "$f"; tail -20 "$W/log"; fi
 done
 
@@ -59,6 +59,14 @@ for c in range(768):
 f.seek(0); f.write(b)
 EOF
 "$W/ride" go "$W/other" 400 0 > "$W/out" 2>&1; [ $? = 1 ] && grep -q "its bytes are not the ones" "$W/out" && ok || bad "a damaged cell: $(cat "$W/out")"
+
+# The baker's readers: every kind of picture and model as numpy and Pillow
+# read it (want.txt, from make.py), and damaged files, which may be refused
+# but may not stop it.
+if "$RESIDC" "$PWD/bake/look.resid" -o "$W/look" > "$W/log" 2>&1; then
+    (cd tests/bake && "$W/look" $(ls files/* | grep -v '\.bin$' | LC_ALL=C sort)) | diff - tests/bake/want.txt > "$W/diff" && ok || { bad "a file is read otherwise (< now, > wanted)"; cut -c1-300 "$W/diff" | head -20; }
+    python3 -I tests/bake/fuzz.py "$W/look" 100 > "$W/log" 2>&1 && ok || { bad "a damaged file"; cat "$W/log"; }
+else bad "bake/look does not build"; tail -20 "$W/log"; fi
 
 # Where the compiler may copy a list or a record of the engine or the game
 # rather than write into it. A new line here is a column that something keeps

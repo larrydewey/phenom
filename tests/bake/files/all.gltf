@@ -1,0 +1,535 @@
+{
+ "asset": {
+  "version": "2.0"
+ },
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 9,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5120,
+   "count": 9,
+   "type": "VEC3",
+   "normalized": true
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5122,
+   "count": 9,
+   "type": "VEC4",
+   "normalized": true
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5123,
+   "count": 9,
+   "type": "VEC2",
+   "normalized": true
+  },
+  {
+   "bufferView": 4,
+   "componentType": 5121,
+   "count": 9,
+   "type": "VEC2",
+   "normalized": true
+  },
+  {
+   "bufferView": 5,
+   "componentType": 5121,
+   "count": 9,
+   "type": "VEC3",
+   "normalized": true
+  },
+  {
+   "bufferView": 6,
+   "componentType": 5121,
+   "count": 9,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 7,
+   "componentType": 5121,
+   "count": 9,
+   "type": "VEC4",
+   "normalized": true
+  },
+  {
+   "bufferView": 8,
+   "componentType": 5123,
+   "count": 9,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 9,
+   "componentType": 5126,
+   "count": 9,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 10,
+   "componentType": 5121,
+   "count": 6,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 11,
+   "componentType": 5126,
+   "count": 9,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 12,
+   "componentType": 5126,
+   "count": 9,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 13,
+   "componentType": 5126,
+   "count": 9,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 14,
+   "componentType": 5126,
+   "count": 9,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 15,
+   "componentType": 5126,
+   "count": 3,
+   "type": "MAT4"
+  },
+  {
+   "bufferView": 16,
+   "componentType": 5126,
+   "count": 3,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 17,
+   "componentType": 5126,
+   "count": 3,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 18,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 19,
+   "componentType": 5122,
+   "count": 3,
+   "type": "VEC4",
+   "normalized": true
+  },
+  {
+   "bufferView": 20,
+   "componentType": 5126,
+   "count": 6,
+   "type": "SCALAR"
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 180,
+   "byteStride": 20
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 180,
+   "byteLength": 36,
+   "byteStride": 4
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 216,
+   "byteLength": 72
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 288,
+   "byteLength": 36
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 324,
+   "byteLength": 36,
+   "byteStride": 4
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 360,
+   "byteLength": 36,
+   "byteStride": 4
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 396,
+   "byteLength": 36
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 432,
+   "byteLength": 36
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 468,
+   "byteLength": 72
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 540,
+   "byteLength": 144
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 684,
+   "byteLength": 6
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 692,
+   "byteLength": 108
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 800,
+   "byteLength": 108
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 908,
+   "byteLength": 108
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1016,
+   "byteLength": 108
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1124,
+   "byteLength": 192
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1316,
+   "byteLength": 12
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1328,
+   "byteLength": 12
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1340,
+   "byteLength": 36
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1376,
+   "byteLength": 24
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1400,
+   "byteLength": 24
+  }
+ ],
+ "meshes": [
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TANGENT": 2,
+      "TEXCOORD_0": 3,
+      "TEXCOORD_1": 4,
+      "COLOR_0": 5,
+      "JOINTS_0": 6,
+      "WEIGHTS_0": 7,
+      "JOINTS_1": 8,
+      "WEIGHTS_1": 9
+     },
+     "indices": 10,
+     "material": 1,
+     "targets": [
+      {
+       "POSITION": 11
+      },
+      {
+       "POSITION": 12,
+       "NORMAL": 13
+      }
+     ]
+    },
+    {
+     "attributes": {
+      "POSITION": 14
+     },
+     "mode": 4
+    }
+   ]
+  }
+ ],
+ "images": [
+  {
+   "bufferView": 0
+  },
+  {
+   "uri": "a dir/a..b.png"
+  }
+ ],
+ "samplers": [
+  {
+   "wrapS": 33071,
+   "wrapT": 33648
+  }
+ ],
+ "textures": [
+  {
+   "source": 1,
+   "sampler": 0
+  },
+  {
+   "source": 0
+  }
+ ],
+ "materials": [
+  {
+   "name": "na\u00efve \u2713 \ud83d\ude00 \"x\"",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.1,
+     0.2,
+     0.3,
+     1
+    ],
+    "baseColorTexture": {
+     "index": 0,
+     "texCoord": 1,
+     "extensions": {
+      "KHR_texture_transform": {
+       "offset": [
+        0.25,
+        -0.001
+       ],
+       "rotation": 1.5,
+       "scale": [
+        2,
+        3.5
+       ],
+       "texCoord": 0
+      }
+     }
+    },
+    "metallicFactor": 0,
+    "roughnessFactor": 1e-07
+   },
+   "alphaMode": "MASK",
+   "alphaCutoff": 0.3,
+   "doubleSided": true,
+   "emissiveFactor": [
+    1,
+    0.5,
+    0
+   ],
+   "normalTexture": {
+    "index": 1,
+    "scale": -0.5
+   },
+   "occlusionTexture": {
+    "index": 1,
+    "strength": 0.7
+   },
+   "emissiveTexture": {
+    "index": 0
+   },
+   "extensions": {
+    "KHR_materials_emissive_strength": {
+     "emissiveStrength": 7.3
+    },
+    "KHR_materials_clearcoat": {
+     "clearcoatFactor": 0.4
+    },
+    "KHR_materials_transmission": {
+     "transmissionFactor": 0.9
+    },
+    "KHR_materials_ior": {
+     "ior": 1.33
+    },
+    "KHR_materials_specular": {
+     "specularFactor": 0.2,
+     "specularColorFactor": [
+      1,
+      0.9,
+      0.8
+     ],
+     "specularTexture": {
+      "index": 1
+     }
+    }
+   }
+  },
+  {
+   "alphaMode": "BLEND",
+   "extensions": {
+    "KHR_materials_unlit": {},
+    "KHR_materials_pbrSpecularGlossiness": {
+     "diffuseFactor": [
+      1,
+      0,
+      1,
+      0.5
+     ],
+     "specularFactor": [
+      0,
+      1,
+      0
+     ],
+     "glossinessFactor": 0.25,
+     "diffuseTexture": {
+      "index": 1
+     },
+     "specularGlossinessTexture": {
+      "index": 0
+     }
+    }
+   }
+  }
+ ],
+ "extensionsRequired": [
+  "KHR_texture_transform"
+ ],
+ "nodes": [
+  {
+   "name": "root",
+   "children": [
+    2,
+    1
+   ],
+   "matrix": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0,
+    7.0,
+    8.0,
+    9.0,
+    10.0,
+    11.0,
+    12.0,
+    13.0,
+    14.0,
+    15.0
+   ]
+  },
+  {
+   "mesh": 0,
+   "skin": 0,
+   "translation": [
+    1,
+    2,
+    3
+   ]
+  },
+  {
+   "children": [
+    3
+   ],
+   "rotation": [
+    0,
+    1,
+    0,
+    0
+   ]
+  },
+  {
+   "scale": [
+    2,
+    2,
+    0.5
+   ]
+  }
+ ],
+ "skins": [
+  {
+   "joints": [
+    3,
+    2
+   ],
+   "inverseBindMatrices": 15
+  }
+ ],
+ "animations": [
+  {
+   "name": "go",
+   "samplers": [
+    {
+     "input": 17,
+     "output": 18,
+     "interpolation": "STEP"
+    },
+    {
+     "input": 17,
+     "output": 19
+    },
+    {
+     "input": 17,
+     "output": 20
+    }
+   ],
+   "channels": [
+    {
+     "sampler": 0,
+     "target": {
+      "node": 2,
+      "path": "translation"
+     }
+    },
+    {
+     "sampler": 1,
+     "target": {
+      "node": 3,
+      "path": "rotation"
+     }
+    },
+    {
+     "sampler": 2,
+     "target": {
+      "node": 1,
+      "path": "weights"
+     }
+    },
+    {
+     "sampler": 0,
+     "target": {
+      "path": "scale"
+     }
+    }
+   ]
+  }
+ ],
+ "buffers": [
+  {
+   "byteLength": 1424,
+   "uri": "all.bin"
+  }
+ ]
+}

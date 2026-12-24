@@ -9,6 +9,8 @@ rides over it, walking characters and saves work, and nothing is drawn.
 - `games/walkers/`: 10,000 people who walk, throw and fall, without a picture.
 - `games/ride/`: a rider crosses 8 km of hills and houses, read from disk on the
   way, and can save and go on.
+- `bake/`: the baker, so far its readers of PNG, JPEG and glTF. `bake/look.resid`
+  prints what they make of a file.
 - `bench/world.resid`: what the engine's own parts of a tick cost.
 
 With Resid installed:
@@ -23,3 +25,6 @@ residc games/ride/main.resid -o build/ride
 build/make build/land 64 16 5    # cells of 128 m each way, seed
 build/ride go build/land 48000 0
 ```
+
+`tests/bake/check.py build/look DIR` reads every picture and model below DIR and
+compares each with numpy's and Pillow's reading of it (needs both).

@@ -678,6 +678,22 @@ Still open, with this document's proposal:
 
 ## 25. Measured
 
+**The baker's readers, 2026-12-24.** PNG, JPEG, JSON and glTF 2.0, on the same
+cloud machine:
+
+- **Every picture and model Veilmark has is read, and read right:** 1,028 PNGs
+  point for point as Pillow reads them, 784 JPEGs as libjpeg does, and 233
+  models number for number as numpy reads their buffers. All models take 2 s.
+- 160,000 damaged files were each refused or read; none stopped the reader, and
+  none got it past 1.5 GB.
+- **Refused by name:** progressive and CMYK JPEG, interlaced PNG, and in glTF
+  lines, points, strips, sparse accessors, cubic curves and buffers packed with
+  Draco or meshopt. Veilmark has none of them. A model may hold at most 128
+  million numbers.
+- Sheen and any extension a file does not require are passed over.
+- **Not built yet:** the region with no grants around each file (§12), HDR,
+  Vorbis, TrueType, and everything that writes.
+
 **The ground step, 2026-12-24.** `games/ride`: a rider gallops at up to 14 m/s
 from one end to the other of a made-up land 8 km long and 2 km wide, 48,000 ticks
 or 13 minutes. The land has hills, houses and about 6 beasts in each cell. They
