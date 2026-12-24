@@ -1,0 +1,57 @@
+// Saves as bytes.
+import "../engine/save.resid";
+import "../engine/roll.resid";
+
+Int bits_fail(Int i, Int n) {
+    if (i >= n) { return -1; }
+    Int b = roll(3, i, 0, 0);
+    if (!float_finite(b)) { return bits_fail(i + 1, n); }
+    return if (float_bits(float_of(b)) == b) { bits_fail(i + 1, n) } else { b };
+}
+test "a million floats keep their bits" {
+    expect(bits_fail(0, 1000000)).toEqual(-1);
+    expect(float_bits((Float(32))1.0)).toEqual(1065353216);
+    expect(float_bits((Float(32))-0.5)).toEqual(3204448256);
+    expect(float_bits(float_of(1))).toEqual(1);
+    expect(float_bits(float_of(8388607))).toEqual(8388607);
+    expect(float_bits(float_of(8388608))).toEqual(8388608);
+    expect(float_bits(float_of(2139095039))).toEqual(2139095039);
+    expect(float_bits(float_of(2147483648))).toEqual(2147483648);
+    expect(float_bits(float_of(2147483649))).toEqual(2147483649);
+}
+
+List(UInt(8)) body() {
+    return save_floats(save_small(save_ints(save_int(save_int(save_start(5), "seed", -77), "tick", 100000), "id", [1, -9223372036854775807, 5]), "health", [(Int(32))-4, (Int(32))100]), "x", [(Float(32))1.5, (Float(32))-0.1]).finish();
+}
+Str read(List(UInt(8)) b) {
+    GotInt seed = load_int(load_start(b, 5), "seed", -9223372036854775807, 9223372036854775807);
+    GotInt tick = load_int(seed.r, "tick", 0, 1000000);
+    GotInts id = load_ints(tick.r, "id", -1, 10);
+    GotSmall health = load_small(id.r, "health", 2, 10, -10, 100);
+    GotFloats x = load_floats(health.r, "x", 2, 10, 500.0);
+    Str why = load_end(x.r);
+    return if (why != "") { "! " + why } else { f"{seed.v} {tick.v} {id.v} {health.v} {x.v}" };
+}
+test "a body reads back as it was" { expect(read(body())).toEqual("-77 100000 [1, -9223372036854775807, 5] [-4, 100] [1.5, -0.10000000149011612]"); }
+
+Bool all_cut(List(UInt(8)) b, Int n) { if (n >= b.len()) { return true; } return if (str_starts_with(read(b[0..n]), "! ")) { all_cut(b, n + 1) } else { false }; }
+Int changed(List(UInt(8)) b, Int i, Int v, Int ok) {
+    if (i >= b.len()) { return ok; }
+    if (v >= 256) { return changed(b, i + 1, 0, ok); }
+    return changed(b, i, v + 1, ok + (if (str_starts_with(read(b.with(i, (UInt(8))v)), "! ")) { 0 } else { 1 }));
+}
+test "a body cut anywhere is refused, and any byte may be anything" {
+    expect(all_cut(body(), 0)).toEqual(true);
+    expect(read(body().concat([(UInt(8))0]))).toEqual("! it goes on after its end");
+    expect(changed(body(), 0, 0, 0) > 0).toEqual(true);
+}
+
+Int whole(List(UInt(8)) f, Int i, Int ok) {
+    if (i >= f.len()) { return ok; }
+    return whole(f, i + 1, ok + (match load_file(f.with(i, (UInt(8))(((Int)f[i] + 1) & 255))) { Ok(_) => 1, Err(_) => 0 }) + (match load_file(f[0..i]) { Ok(_) => 1, Err(_) => 0 }));
+}
+test "a file with any byte changed or cut anywhere is refused" {
+    List(UInt(8)) f = save_file(body());
+    expect(match load_file(f) { Ok(b) => read(b), Err(e) => e }).toEqual(read(body()));
+    expect(whole(f, 0, 0)).toEqual(0);
+}

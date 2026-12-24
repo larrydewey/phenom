@@ -1,0 +1,169 @@
+// The world of `ride`: one rider crosses a land read cell by cell, with
+// beasts that graze, flee and can be struck. Nothing is drawn. It is here to
+// carry ground, streaming, bodies that walk, what is far away, and saves.
+import "../../engine/num.resid";
+import "../../engine/ids.resid";
+import "../../engine/place.resid";
+import "../../engine/ground.resid";
+import "../../engine/walk.resid";
+import "../../engine/roll.resid";
+import "../../engine/sum.resid";
+import "../../engine/table.resid";
+
+/// Bodies that walk: where each is, its fall, and 1 while it stands.
+type Bodies = { List(Int(32)) sector; List(Float(32)) x; List(Float(32)) y; List(Float(32)) z; List(Float(32)) rise; List(Int(32)) stands; };
+
+/// One body.
+type One = { Place at; Float(32) y; Float(32) rise; Bool stands; };
+
+/// The beasts near the rider. `cell` and `nr`: which thing of which cell it
+/// is. `fear`: ticks it still flees.
+type Herd = { List(Int) id; List(Int(32)) cell; List(Int(32)) nr; Bodies at; List(Int(32)) health; List(Int(32)) fear; };
+
+/// A beast that comes near.
+type NewBeast = { Int cell; Int nr; One at; Int health; };
+
+/// The change record (DESIGN.md §5.5): each thing of a cell that is not as
+/// the cell's file has it. `tick`: when it was left there. Health 0: dead.
+type Past = { List(Int(32)) cell; List(Int(32)) nr; List(Int(32)) sector; List(Float(32)) x; List(Float(32)) y; List(Float(32)) z; List(Int(32)) health; List(Int(32)) tick; };
+
+/// Everything there is. `full`: the cells whose things are in the world, in
+/// the order they came; `struck`: beasts that died.
+type World = {
+    Int seed; Int tick; Int struck;
+    One rider;
+    Land land; List(Int(32)) full;
+    Herd herd; Slots herd_slots;
+    Past past;
+};
+
+/// The rider, horse and all.
+pub Build rider_build() { return Build { .wide = fl(0.6), .tall = fl(2.6), .step = fl(0.5) }; }
+
+/// A beast.
+pub Build beast_build() { return Build { .wide = fl(0.4), .tall = fl(1.2), .step = fl(0.4) }; }
+
+// ─── Which cells ───────────────────────────────────────────────────────
+// Counted in cells, so nothing is rounded: a cell `n` away begins at least
+// (n - 1) * 128 m from the rider.
+
+/// Things come in 256 m away or further, and the ground 128 m before them:
+/// what walks out of its cell still has ground.
+pub Int far_things() { return 3; }
+pub Int far_ground() { return 4; }
+/// Cells are asked for 640 m away or further.
+pub Int far_asked() { return 6; }
+
+/// How many cells lie between two, the longer way of east and north.
+pub Int apart(Region r, Int a, Int b) {
+    Int x = a % r.wide - b % r.wide;
+    Int z = a / r.wide - b / r.wide;
+    return max(if (x < 0) { 0 - x } else { x }, if (z < 0) { 0 - z } else { z });
+}
+
+List(Int) square(Region r, Int cx, Int cz, Int far, Int i, List(Int) out) {
+    Int w = far * 2 + 1;
+    if (i >= w * w) { return out; }
+    Int x = cx - far + i % w;
+    Int z = cz - far + i / w;
+    Bool there = x >= 0 && z >= 0 && x < r.wide && z < r.deep;
+    return square(r, cx, cz, far, i + 1, if (there) { out.concat([z * r.wide + x]) } else { out });
+}
+/// The cells up to `far` from the cell `c`, in the order of their numbers.
+pub List(Int) cells_near(Region r, Int c, Int far) { return square(r, c % r.wide, c / r.wide, far, 0, []); }
+
+/// The rider's cell.
+pub Int rider_cell(World w) { return cell_of(w.land.of, w.rider.at.sector, w.rider.at.x, w.rider.at.z); }
+
+List(Int) absent(Land l, List(Int) c, Int i, List(Int) out) {
+    if (i >= c.len()) { return out; }
+    return absent(l, c, i + 1, if (l.row[c[i]] < (Int(32))0) { out.concat([c[i]]) } else { out });
+}
+/// The cells whose ground must be here before the next tick, and is not.
+pub List(Int) cells_needed(World w) { return absent(w.land, cells_near(w.land.of, rider_cell(w), far_ground()), 0, []); }
+
+/// The cells to have ready soon, the needed ones among them.
+pub List(Int) cells_wanted(World w) { return absent(w.land, cells_near(w.land.of, rider_cell(w), far_asked()), 0, []); }
+
+// ─── Where a beast is when nobody looks ────────────────────────────────
+
+// Where thing `nr` of a cell means to be at the turn of its k-th ten
+// seconds: within 16 m of where it started, and inside its cell.
+Float(32) aim(Int seed, Int cell, Int nr, Int k, Int use, Int home) {
+    Float(32) v = (Float(32))home * fl(0.0078125) + (roll_part(seed, k, cell * 4096 + nr, use) - fl(0.5)) * fl(32.0);
+    return clamp(v, fl(1.0), fl(127.0));
+}
+
+/// Where in its cell a thing is at a tick, if nothing disturbed it.
+type Spot = { Float(32) u; Float(32) v; };
+pub Spot whereabouts(Int seed, Ground g, Int nr, Int tick) {
+    Int k = tick / 600;
+    Float(32) t = (Float(32))(tick % 600) * fl(0.0016666667);
+    Float(32) u0 = aim(seed, g.cell, nr, k, 50, (Int)g.things.u[nr]);
+    Float(32) v0 = aim(seed, g.cell, nr, k, 51, (Int)g.things.v[nr]);
+    return Spot { .u = u0 + (aim(seed, g.cell, nr, k + 1, 50, (Int)g.things.u[nr]) - u0) * t, .v = v0 + (aim(seed, g.cell, nr, k + 1, 51, (Int)g.things.v[nr]) - v0) * t };
+}
+
+// ─── Tables ────────────────────────────────────────────────────────────
+
+/// Body i.
+pub One one_of(Bodies b, Int i) { return One { .at = Place { .sector = b.sector[i], .x = b.x[i], .z = b.z[i] }, .y = b.y[i], .rise = b.rise[i], .stands = b.stands[i] != (Int(32))0 }; }
+
+/// Body i written over.
+pub Bodies with_body(Bodies b, Int i, One o) {
+    return Bodies { .sector = b.sector.with(i, o.at.sector), .x = b.x.with(i, o.at.x), .y = b.y.with(i, o.y), .z = b.z.with(i, o.at.z), .rise = b.rise.with(i, o.rise), .stands = b.stands.with(i, if (o.stands) { (Int(32))1 } else { (Int(32))0 }) };
+}
+Bodies bodies_keep(Bodies b, Int n) { return Bodies { .sector = b.sector[0..n], .x = b.x[0..n], .y = b.y[0..n], .z = b.z[0..n], .rise = b.rise[0..n], .stands = b.stands[0..n] }; }
+Bodies bodies_add(Bodies b, One o) {
+    return Bodies { .sector = b.sector.concat([o.at.sector]), .x = b.x.concat([o.at.x]), .y = b.y.concat([o.y]), .z = b.z.concat([o.at.z]), .rise = b.rise.concat([o.rise]), .stands = b.stands.concat([if (o.stands) { (Int(32))1 } else { (Int(32))0 }]) };
+}
+
+Table(Herd, NewBeast) = { .table_rows = he_rows, .table_id = he_id, .table_copy = he_copy, .table_keep = he_keep, .table_add = he_add };
+Int he_rows(Herd h) { return h.id.len(); }
+Int he_id(Herd h, Int row) { return h.id[row]; }
+Herd he_copy(Herd h, Int from, Int to) { return Herd { .id = h.id.with(to, h.id[from]), .cell = h.cell.with(to, h.cell[from]), .nr = h.nr.with(to, h.nr[from]), .at = with_body(h.at, to, one_of(h.at, from)), .health = h.health.with(to, h.health[from]), .fear = h.fear.with(to, h.fear[from]) }; }
+Herd he_keep(Herd h, Int n) { return Herd { .id = h.id[0..n], .cell = h.cell[0..n], .nr = h.nr[0..n], .at = bodies_keep(h.at, n), .health = h.health[0..n], .fear = h.fear[0..n] }; }
+Herd he_add(Herd h, Int id, NewBeast b) { return Herd { .id = h.id.concat([id]), .cell = h.cell.concat([(Int(32))b.cell]), .nr = h.nr.concat([(Int(32))b.nr]), .at = bodies_add(h.at, b.at), .health = h.health.concat([(Int(32))b.health]), .fear = h.fear.concat([(Int(32))0]) }; }
+
+/// No beasts.
+pub Herd herd_none() { return Herd { .id = [], .cell = [], .nr = [], .at = Bodies { .sector = [], .x = [], .y = [], .z = [], .rise = [], .stands = [] }, .health = [], .fear = [] }; }
+
+/// Nothing changed yet.
+pub Past past_none() { return Past { .cell = [], .nr = [], .sector = [], .x = [], .y = [], .z = [], .health = [], .tick = [] }; }
+
+/// One more row in the change record.
+pub Past past_add(Past p, Int cell, Int nr, One o, Int health, Int tick) {
+    return Past { .cell = p.cell.concat([(Int(32))cell]), .nr = p.nr.concat([(Int(32))nr]), .sector = p.sector.concat([o.at.sector]), .x = p.x.concat([o.at.x]), .y = p.y.concat([o.y]), .z = p.z.concat([o.at.z]), .health = p.health.concat([(Int(32))health]), .tick = p.tick.concat([(Int(32))tick]) };
+}
+
+/// The change record without row i; the last row takes its place.
+pub Past past_drop(Past p, Int i) {
+    Int e = p.cell.len() - 1;
+    Past q = Past { .cell = p.cell.with(i, p.cell[e]), .nr = p.nr.with(i, p.nr[e]), .sector = p.sector.with(i, p.sector[e]), .x = p.x.with(i, p.x[e]), .y = p.y.with(i, p.y[e]), .z = p.z.with(i, p.z[e]), .health = p.health.with(i, p.health[e]), .tick = p.tick.with(i, p.tick[e]) };
+    return Past { .cell = q.cell[0..e], .nr = q.nr[0..e], .sector = q.sector[0..e], .x = q.x[0..e], .y = q.y[0..e], .z = q.z[0..e], .health = q.health[0..e], .tick = q.tick[0..e] };
+}
+
+/// A new world: the rider in the middle of cell `start`, 400 m up, and
+/// nothing loaded.
+pub World world_new(Int seed, Region r, Int start) {
+    return World { .seed = seed, .tick = 0, .struck = 0, .rider = One { .at = cell_place(r, start, fl(64.0), fl(64.0)), .y = fl(400.0), .rise = fl(0.0), .stands = false },
+        .land = land_none(r), .full = [], .herd = herd_none(), .herd_slots = slots_none(1), .past = past_none() };
+}
+
+// ─── Its sum ───────────────────────────────────────────────────────────
+
+Int one_sum(Int h, One o) { return sum_floats(sum_ints(h, [(Int)o.at.sector, if (o.stands) { 1 } else { 0 }], 0), [o.at.x, o.y, o.at.z, o.rise], 0); }
+Int bodies_sum(Int h, Bodies b) { return sum_small(sum_floats(sum_floats(sum_floats(sum_floats(sum_small(h, b.sector, 0), b.x, 0), b.y, 0), b.z, 0), b.rise, 0), b.stands, 0); }
+Int land_sum(Int h, Land l, Int i) { return if (i >= l.cells.len()) { h } else { land_sum(sum_ints(h, [l.cells[i].cell], 0), l, i + 1) }; }
+
+/// A sum of everything there is. Of the ground only which cells are in, and
+/// in which order: what they hold is the pack's.
+pub Int world_sum(World w) {
+    Int a = one_sum(sum_ints(1, [w.seed, w.tick, w.struck], 0), w.rider);
+    Int b = sum_small(land_sum(a, w.land, 0), w.full, 0);
+    Int c = bodies_sum(sum_small(sum_small(sum_ints(b, w.herd.id, 0), w.herd.cell, 0), w.herd.nr, 0), w.herd.at);
+    Int d = sum_small(sum_small(sum_small(sum_small(c, w.herd.health, 0), w.herd.fear, 0), w.herd_slots.row, 0), w.herd_slots.gen, 0);
+    Past p = w.past;
+    Int e = sum_floats(sum_floats(sum_floats(sum_small(sum_small(sum_small(d, p.cell, 0), p.nr, 0), p.sector, 0), p.x, 0), p.y, 0), p.z, 0);
+    return sum_small(sum_small(e, p.health, 0), p.tick, 0);
+}

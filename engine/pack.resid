@@ -1,0 +1,174 @@
+// Packs: the file a world's cells are read from. The baker writes one, the
+// game's IO region reads it (stream.resid).
+//
+//     head:  "PHPK", version 1 (1 byte), west (4), south (4), wide (4),
+//            deep (4), then for each cell its length (4) and SHA-256 (32)
+//     cells: one after another, in order
+//
+// A cell:
+//
+//     "PHCL", version 1 (1), cell (4), the lowest height (4), boxes (2),
+//     things (2), 65 by 65 heights above the lowest (2 each), boxes (28
+//     each), things (5 each)
+//
+// All numbers are little-endian. Heights and the places of things are in
+// 1/128 m; a box's in 1/1024 m, its turn as cosine and sine times 16,384.
+// Reading is total, and a cell is read only when its SHA-256 is the head's.
+// A world is named by the SHA-256 of its head.
+import "bytes.resid";
+import "num.resid";
+import "ground.resid";
+import "sha256g.resid";
+
+/// A pack's head: which cells there are, where each lies and its hash.
+type Pack = { Region of; List(Int) at; List(Int) size; List(UInt(8)) hash; List(UInt(8)) name; };
+
+Int pack_mark() { return 1263552592; }
+Int cell_mark() { return 1279477840; }
+
+/// The most boxes, and the most things, a cell holds.
+pub Int cell_most() { return 4096; }
+
+/// The most cells a world has along each side.
+pub Int region_most() { return 1024; }
+
+Int head_size(Int cells) { return 21 + cells * 36; }
+Int cell_size(Int boxes, Int things) { return 17 + 8450 + boxes * 28 + things * 5; }
+
+/// How many bytes of a file its head is, from the first 21; -1: no pack.
+pub Int pack_head(List(UInt(8)) b) {
+    if (b.len() < 21 || number(b, 0, 4) != pack_mark() || (Int)b[4] != 1) { return -1; }
+    Int wide = number(b, 13, 4);
+    Int deep = number(b, 17, 4);
+    return if (wide < 1 || deep < 1 || wide > region_most() || deep > region_most()) { -1 } else { head_size(wide * deep) };
+}
+
+ListBuf(UInt(8)) put_bytes(ListBuf(UInt(8)) b, List(UInt(8)) v, Int i) { return if (i >= v.len()) { b } else { put_bytes(b.push(v[i]), v, i + 1) }; }
+ListBuf(UInt(8)) put_entries(ListBuf(UInt(8)) b, List(Int) size, List(List(UInt(8))) hash, Int i) {
+    if (i >= size.len()) { return b; }
+    return put_entries(put_bytes(put(b, size[i], 4), hash[i], 0), size, hash, i + 1);
+}
+
+/// A head from each cell's length and hash.
+pub List(UInt(8)) pack_head_bytes(Region r, List(Int) size, List(List(UInt(8))) hash) {
+    ListBuf(UInt(8)) b = ListBuf();
+    return put_entries(put(put(put(put(put(put(b, pack_mark(), 4), 1, 1), r.west, 4), r.south, 4), r.wide, 4), r.deep, 4), size, hash, 0).finish();
+}
+
+type Entries = { List(Int) at; List(Int) size; List(UInt(8)) hash; Str why; };
+Entries entries(List(UInt(8)) b, Int i, Int n, Int at, ListBuf(Int) ats, ListBuf(Int) sizes, List(UInt(8)) hash) {
+    if (i >= n) { return Entries { .at = ats.finish(), .size = sizes.finish(), .hash = hash, .why = "" }; }
+    Int p = 21 + i * 36;
+    Int size = number(b, p, 4);
+    if (size < cell_size(0, 0) || size > cell_size(cell_most(), cell_most())) { return Entries { .at = ats.finish(), .size = sizes.finish(), .hash = hash, .why = f"cell {i} cannot be {size} bytes" }; }
+    return entries(b, i + 1, n, at + size, ats.push(at), sizes.push(size), hash.concat(b[p + 4..p + 36]));
+}
+
+/// The pack with this head.
+pub Result(Pack, Str) pack_read(List(UInt(8)) b) {
+    if (pack_head(b) < 0) { return Err("not a pack of cells"); }
+    if (b.len() != pack_head(b)) { return Err("a pack's head is cut"); }
+    Region r = Region { .west = number(b, 5, 4), .south = number(b, 9, 4), .wide = number(b, 13, 4), .deep = number(b, 17, 4) };
+    // 4,096 sectors of eight cells; the outermost ring stays free
+    if (r.west < 8 || r.south < 8 || r.west + r.wide > 32760 || r.south + r.deep > 32760) { return Err("a pack's cells lie outside the world"); }
+    ListBuf(Int) none = ListBuf();
+    ListBuf(Int) none1 = ListBuf();
+    Entries e = entries(b, 0, r.wide * r.deep, b.len(), none, none1, []);
+    if (e.why != "") { return Err(e.why); }
+    return Ok(Pack { .of = r, .at = e.at, .size = e.size, .hash = e.hash, .name = sha256g(b) });
+}
+
+// ─── One cell ──────────────────────────────────────────────────────────
+
+/// A box as a cell file holds it, in 1/1024 m; the turn times 16,384.
+type Crate = { Int u; Int v; Int hx; Int hz; Int c; Int s; Int low; Int high; };
+
+ListBuf(UInt(8)) put_high(ListBuf(UInt(8)) b, List(Int) h, Int low, Int i) { return if (i >= h.len()) { b } else { put_high(put(b, h[i] - low, 2), h, low, i + 1) }; }
+ListBuf(UInt(8)) put_crates(ListBuf(UInt(8)) b, List(Crate) c, Int i) {
+    if (i >= c.len()) { return b; }
+    Crate k = c[i];
+    ListBuf(UInt(8)) b1 = put(put(put(put(b, k.u, 4), k.v, 4), k.hx, 4), k.hz, 4);
+    return put_crates(put(put(put(put(b1, k.c, 2), k.s, 2), k.low, 4), k.high, 4), c, i + 1);
+}
+ListBuf(UInt(8)) put_things(ListBuf(UInt(8)) b, Things t, Int i) {
+    if (i >= t.kind.len()) { return b; }
+    return put_things(put(put(put(b, (Int)t.kind[i], 1), (Int)t.u[i], 2), (Int)t.v[i], 2), t, i + 1);
+}
+Int least(List(Int) h, Int i, Int m) { return if (i >= h.len()) { m } else { least(h, i + 1, min(m, h[i])) }; }
+Int most(List(Int) h, Int i, Int m) { return if (i >= h.len()) { m } else { most(h, i + 1, max(m, h[i])) }; }
+
+/// A cell as bytes. The heights must lie within 511 m of each other.
+pub List(UInt(8)) cell_bytes(Int cell, List(Int) high, List(Crate) crates, Things things) {
+    Int low = least(high, 0, high[0]);
+    assert(high.len() == posts() * posts() && most(high, 0, low) - low < 65536, "cell_bytes: 65 by 65 heights within 511 m");
+    assert(crates.len() <= cell_most() && things.kind.len() <= cell_most(), "cell_bytes: too much for a cell");
+    ListBuf(UInt(8)) b = ListBuf();
+    ListBuf(UInt(8)) head = put(put(put(put(put(put(b, cell_mark(), 4), 1, 1), cell, 4), low, 4), crates.len(), 2), things.kind.len(), 2);
+    return put_things(put_crates(put_high(head, high, low, 0), crates, 0), things, 0).finish();
+}
+
+List(Int(32)) heights(List(UInt(8)) b, Int low, Int i, ListBuf(Int(32)) out) {
+    if (i >= posts() * posts()) { return out.finish(); }
+    return heights(b, low, i + 1, out.push((Int(32))(low + ((Int)b[17 + i * 2] | ((Int)b[18 + i * 2] << 8)))));
+}
+
+Float(32) metres(Int v) { return (Float(32))v * fl(0.0009765625); }
+
+type Crates = { Boxes boxes; Str why; };
+Crates crates(List(UInt(8)) b, Int i, Int n, Boxes o) {
+    if (i >= n) { return Crates { .boxes = o, .why = "" }; }
+    Int p = 17 + 8450 + i * 28;
+    Int u = signed(number(b, p, 4), 4);
+    Int v = signed(number(b, p + 4, 4), 4);
+    Int hx = number(b, p + 8, 4);
+    Int hz = number(b, p + 12, 4);
+    Int c = signed(number(b, p + 16, 2), 2);
+    Int s = signed(number(b, p + 18, 2), 2);
+    Int low = signed(number(b, p + 20, 4), 4);
+    Int high = signed(number(b, p + 24, 4), 4);
+    Int far = c * c + s * s;
+    // half a kilometre from the cell, 128 m to a half, 8 km up or down
+    Bool good = u > -524288 && u < 655360 && v > -524288 && v < 655360 && hx > 0 && hz > 0 && hx <= 131072 && hz <= 131072
+        && far > 268000000 && far < 269000000 && low < high && low > -8388608 && high < 8388608;
+    if (!good) { return Crates { .boxes = o, .why = f"box {i} is no box" }; }
+    // the turn exactly of length 1, as near as a float says it
+    Float(32) by = root((Float(32))far);
+    return crates(b, i + 1, n, Boxes { .u = o.u.concat([metres(u)]), .v = o.v.concat([metres(v)]), .hx = o.hx.concat([metres(hx)]), .hz = o.hz.concat([metres(hz)]),
+        .c = o.c.concat([(Float(32))c / by]), .s = o.s.concat([(Float(32))s / by]), .low = o.low.concat([metres(low)]), .high = o.high.concat([metres(high)]) });
+}
+
+type Listing = { Things things; Str why; };
+Listing things_at(List(UInt(8)) b, Int from, Int i, Int n, Things o) {
+    if (i >= n) { return Listing { .things = o, .why = "" }; }
+    Int p = from + i * 5;
+    Int u = number(b, p + 1, 2);
+    Int v = number(b, p + 3, 2);
+    if (u >= 16384 || v >= 16384) { return Listing { .things = o, .why = f"thing {i} lies outside its cell" }; }
+    return things_at(b, from, i + 1, n, Things { .kind = o.kind.concat([(Int(32))(Int)b[p]]), .u = o.u.concat([(Int(32))u]), .v = o.v.concat([(Int(32))v]) });
+}
+
+/// The cell in these bytes, which must be number `cell`.
+pub Result(Ground, Str) cell_read(List(UInt(8)) b, Int cell) {
+    if (b.len() < cell_size(0, 0) || number(b, 0, 4) != cell_mark() || (Int)b[4] != 1) { return Err("not a cell"); }
+    if (number(b, 5, 4) != cell) { return Err(f"cell {number(b, 5, 4)} where {cell} should be"); }
+    Int low = signed(number(b, 9, 4), 4);
+    Int boxes = number(b, 13, 2);
+    Int many = number(b, 15, 2);
+    if (boxes > cell_most() || many > cell_most() || b.len() != cell_size(boxes, many)) { return Err("a cell of another length than it says"); }
+    if (low < -1048576 || low > 983040) { return Err("a cell more than 8 km up or down"); }
+    Crates c = crates(b, 0, boxes, boxes_none());
+    if (c.why != "") { return Err(c.why); }
+    Listing t = things_at(b, cell_size(boxes, 0), 0, many, things_none());
+    if (t.why != "") { return Err(t.why); }
+    ListBuf(Int(32)) none = ListBuf();
+    return Ok(ground_of(cell, heights(b, low, 0, none), c.boxes, t.things));
+}
+
+Bool same_at(List(UInt(8)) a, List(UInt(8)) b, Int at, Int i) { return if (i >= a.len()) { true } else { if (a[i] != b[at + i]) { false } else { same_at(a, b, at, i + 1) } }; }
+
+/// The cell in bytes from pack p, if they are the ones its head names.
+pub Result(Ground, Str) pack_cell(Pack p, Int cell, List(UInt(8)) b) {
+    List(UInt(8)) h = sha256g(b);
+    if (!same_at(h, p.hash, cell * 32, 0)) { return Err("its bytes are not the ones the pack was made with"); }
+    return cell_read(b, cell);
+}

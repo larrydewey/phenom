@@ -1,0 +1,227 @@
+// Saves (DESIGN.md §18). A save is CBOR: an array of a mark, the body and the
+// body's SHA-256. The body is a map whose names come in one fixed order, and
+// a column is a byte string of little-endian numbers under its tag of RFC
+// 8746. Floats keep their exact bits. A save is untrusted: reading is total,
+// takes only what the writer writes, and tells why it refuses.
+import "bytes.resid";
+import "sha256g.resid";
+
+
+ListBuf(UInt(8)) head(ListBuf(UInt(8)) b, Int major, Int n) {
+    if (n < 24) { return b.push((UInt(8))(major << 5 | n)); }
+    if (n < 256) { return big(b.push((UInt(8))(major << 5 | 24)), n, 1); }
+    if (n < 65536) { return big(b.push((UInt(8))(major << 5 | 25)), n, 2); }
+    if (n < 4294967296) { return big(b.push((UInt(8))(major << 5 | 26)), n, 4); }
+    return big(b.push((UInt(8))(major << 5 | 27)), n, 8);
+}
+ListBuf(UInt(8)) big(ListBuf(UInt(8)) b, Int v, Int n) { return if (n <= 0) { b } else { big(b.push((UInt(8))((v >> (n * 8 - 8)) & 255)), v, n - 1) }; }
+
+ListBuf(UInt(8)) text(ListBuf(UInt(8)) b, Str s) { return letters(head(b, 3, str_len(s)), s, 0); }
+ListBuf(UInt(8)) letters(ListBuf(UInt(8)) b, Str s, Int i) { return if (i >= str_len(s)) { b } else { letters(b.push((UInt(8))(str_char_at(s, i) & 127)), s, i + 1) }; }
+
+/// The start of a body with `n` names.
+pub ListBuf(UInt(8)) save_start(Int n) { ListBuf(UInt(8)) b = ListBuf(); return head(b, 5, n); }
+
+/// A whole number under a name of plain letters.
+pub ListBuf(UInt(8)) save_int(ListBuf(UInt(8)) b, Str name, Int v) { return if (v >= 0) { head(text(b, name), 0, v) } else { head(text(b, name), 1, -1 - v) }; }
+
+ListBuf(UInt(8)) column(ListBuf(UInt(8)) b, Str name, Int tag, Int n) { return head(head(text(b, name), 6, tag), 2, n); }
+
+/// A column of Ints under a name.
+pub ListBuf(UInt(8)) save_ints(ListBuf(UInt(8)) b, Str name, List(Int) c) { return ints(column(b, name, 79, c.len() * 8), c, 0); }
+ListBuf(UInt(8)) ints(ListBuf(UInt(8)) b, List(Int) c, Int i) { return if (i >= c.len()) { b } else { ints(put(b, c[i], 8), c, i + 1) }; }
+
+/// A column of 32-bit whole numbers under a name.
+pub ListBuf(UInt(8)) save_small(ListBuf(UInt(8)) b, Str name, List(Int(32)) c) { return small(column(b, name, 78, c.len() * 4), c, 0); }
+ListBuf(UInt(8)) small(ListBuf(UInt(8)) b, List(Int(32)) c, Int i) { return if (i >= c.len()) { b } else { small(put(b, (Int)c[i], 4), c, i + 1) }; }
+
+/// A column of 32-bit floats under a name. All must be finite.
+pub ListBuf(UInt(8)) save_floats(ListBuf(UInt(8)) b, Str name, List(Float(32)) c) { return floats(column(b, name, 85, c.len() * 4), c, 0); }
+ListBuf(UInt(8)) floats(ListBuf(UInt(8)) b, List(Float(32)) c, Int i) { return if (i >= c.len()) { b } else { floats(put(b, float_bits(c[i]), 4), c, i + 1) }; }
+
+ListBuf(UInt(8)) bytes(ListBuf(UInt(8)) b, List(UInt(8)) c, Int i) { return if (i >= c.len()) { b } else { bytes(b.push(c[i]), c, i + 1) }; }
+
+/// The whole file around a finished body.
+pub List(UInt(8)) save_file(List(UInt(8)) body) {
+    ListBuf(UInt(8)) b = ListBuf();
+    return bytes(head(bytes(head(text(head(b, 4, 3), "phenom save"), 2, body.len()), body, 0), 2, 32), sha256g(body), 0).finish();
+}
+
+// ─── Floats as their bits ──────────────────────────────────────────────
+
+type Scaled = { Float m; Int e; };
+// v brought into 1 up to 2 by powers of two, each exact.
+Scaled down(Float m, Int e, Int by, Float p) { return if (by == 0) { Scaled { .m = m, .e = e } } else { if (m >= p) { down(m / p, e + by, by / 2, root2(by)) } else { down(m, e, by / 2, root2(by)) } }; }
+Scaled up(Float m, Int e, Int by, Float p) { return if (by == 0) { Scaled { .m = m, .e = e } } else { if (m * p < 2.0) { up(m * p, e - by, by / 2, root2(by)) } else { up(m, e, by / 2, root2(by)) } }; }
+// 2 to the half of `by`
+Float root2(Int by) { return if (by == 64) { 4294967296.0 } else { if (by == 32) { 65536.0 } else { if (by == 16) { 256.0 } else { if (by == 8) { 16.0 } else { if (by == 4) { 4.0 } else { 2.0 } } } } }; }
+
+/// A finite float's 32 bits, 0 to 2^32 - 1.
+pub Int float_bits(Float(32) f) {
+    Float v = (Float)f;
+    if (v == 0.0) { return if (1.0 / v < 0.0) { 2147483648 } else { 0 }; }
+    Int sign = if (v < 0.0) { 2147483648 } else { 0 };
+    Float a = if (v < 0.0) { 0.0 - v } else { v };
+    // too small for a full mantissa: a count of the smallest steps
+    if (a * 18446744073709551616.0 * 4611686018427387904.0 < 1.0) { return sign | (Int)(a * 18446744073709551616.0 * 18446744073709551616.0 * 2097152.0); }
+    Scaled s = if (a >= 2.0) { down(a, 0, 64, 18446744073709551616.0) } else { up(a, 0, 64, 18446744073709551616.0) };
+    return sign | ((s.e + 127) << 23) | (Int)((s.m - 1.0) * 8388608.0);
+}
+
+Float times(Float m, Int e, Int by, Float p) { return if (by == 0) { m } else { if (e >= by) { times(m * p, e - by, by / 2, root2(by)) } else { times(m, e, by / 2, root2(by)) } }; }
+Float parts(Float m, Int e, Int by, Float p) { return if (by == 0) { m } else { if (e >= by) { parts(m / p, e - by, by / 2, root2(by)) } else { parts(m, e, by / 2, root2(by)) } }; }
+
+/// The float with these 32 bits; the caller has made sure it is finite
+/// (`float_finite`).
+pub Float(32) float_of(Int bits) {
+    Int e = (bits >> 23) & 255;
+    Float m = (Float)(bits & 8388607);
+    Float a = if (e == 0) { m / 18446744073709551616.0 / 18446744073709551616.0 / 2097152.0 } else { if (e >= 127) { times(1.0 + m / 8388608.0, e - 127, 64, 18446744073709551616.0) } else { parts(1.0 + m / 8388608.0, 127 - e, 64, 18446744073709551616.0) } };
+    return (Float(32))(if (bits >= 2147483648) { a * -1.0 } else { a });
+}
+
+/// Whether 32 bits are a finite float.
+pub Bool float_finite(Int bits) { return ((bits >> 23) & 255) != 255; }
+
+// ─── Reading ───────────────────────────────────────────────────────────
+
+/// Where reading is; `why` is not "" once something was wrong.
+type Reader = { List(UInt(8)) b; Int at; Str why; };
+
+/// A number read, and where reading is then.
+type GotInt = { Reader r; Int v; };
+
+/// Columns read, and where reading is then. After an error a column is empty.
+type GotInts = { Reader r; List(Int) v; };
+type GotSmall = { Reader r; List(Int(32)) v; };
+type GotFloats = { Reader r; List(Float(32)) v; };
+
+Reader failed(Reader r, Str why) { return Reader { .b = r.b, .at = r.at, .why = if (r.why == "") { why } else { r.why } }; }
+Reader to(Reader r, Int at) { return Reader { .b = r.b, .at = at, .why = r.why }; }
+
+Int big_at(List(UInt(8)) b, Int at, Int n, Int v) { return if (n <= 0) { v } else { big_at(b, at + 1, n - 1, (v << 8) | (Int)b[at]) }; }
+
+// The head of an item of this major type: its number, written as short as
+// it can be, below 2^63.
+GotInt taken(Reader r, Int major) {
+    if (r.why != "") { return GotInt { .r = r, .v = 0 }; }
+    if (r.at >= r.b.len()) { return GotInt { .r = failed(r, "it is cut"), .v = 0 }; }
+    Int h = (Int)r.b[r.at];
+    Int k = h & 31;
+    if (h >> 5 != major || k > 27) { return GotInt { .r = failed(r, f"something else is at byte {r.at}"), .v = 0 }; }
+    if (k < 24) { return GotInt { .r = to(r, r.at + 1), .v = k }; }
+    Int n = 1 << (k - 24);
+    if (r.b.len() - r.at - 1 < n) { return GotInt { .r = failed(r, "it is cut"), .v = 0 }; }
+    Int v = big_at(r.b, r.at + 1, n, 0);
+    Int low = if (n == 1) { 24 } else { 1 << (n * 4) };
+    if (v < low) { return GotInt { .r = failed(r, f"a number at byte {r.at} is not written as it should be"), .v = 0 }; }
+    return GotInt { .r = to(r, r.at + 1 + n), .v = v };
+}
+
+Bool spells(List(UInt(8)) b, Int at, Str s, Int i) { return if (i >= str_len(s)) { true } else { if ((Int)b[at + i] != str_char_at(s, i)) { false } else { spells(b, at, s, i + 1) } }; }
+Reader named(Reader r, Str name) {
+    GotInt n = taken(r, 3);
+    if (n.r.why != "") { return n.r; }
+    if (n.v != str_len(name) || r.b.len() - n.r.at < n.v || !spells(r.b, n.r.at, name, 0)) { return failed(n.r, f"{name} is not where it should be"); }
+    return to(n.r, n.r.at + n.v);
+}
+
+/// A body that starts with `n` names.
+pub Reader load_start(List(UInt(8)) body, Int n) {
+    GotInt g = taken(Reader { .b = body, .at = 0, .why = "" }, 5);
+    return if (g.r.why == "" && g.v != n) { failed(g.r, f"it holds {g.v} parts, not {n}") } else { g.r };
+}
+
+/// Whether everything was read and nothing is left.
+pub Str load_end(Reader r) { return if (r.why != "") { r.why } else { if (r.at != r.b.len()) { "it goes on after its end" } else { "" } }; }
+
+/// The whole number under this name, from `low` to `high`.
+pub GotInt load_int(Reader r0, Str name, Int low, Int high) {
+    Reader r = named(r0, name);
+    if (r.why != "" || r.at >= r.b.len()) { return GotInt { .r = failed(r, "it is cut"), .v = low }; }
+    Bool minus = (Int)r.b[r.at] >> 5 == 1;
+    GotInt g = taken(r, if (minus) { 1 } else { 0 });
+    Int v = if (minus) { -1 - g.v } else { g.v };
+    if (g.r.why != "") { return GotInt { .r = g.r, .v = low }; }
+    return if (v < low || v > high) { GotInt { .r = failed(g.r, f"{name} is {v}"), .v = low } } else { GotInt { .r = g.r, .v = v } };
+}
+
+// The bytes of a column: how many, after its name and tag. `n`: how many
+// numbers it must hold, or -1 for any up to `most`.
+GotInt framed(Reader r0, Str name, Int tag, Int wide, Int n, Int most) {
+    GotInt t = taken(named(r0, name), 6);
+    if (t.r.why == "" && t.v != tag) { return GotInt { .r = failed(t.r, f"{name} is another kind of column"), .v = 0 }; }
+    GotInt g = taken(t.r, 2);
+    if (g.r.why != "") { return GotInt { .r = g.r, .v = 0 }; }
+    if (g.v > r0.b.len() - g.r.at) { return GotInt { .r = failed(g.r, "it is cut"), .v = 0 }; }
+    Int k = g.v / wide;
+    if (g.v % wide != 0 || (n >= 0 && k != n) || k > most) { return GotInt { .r = failed(g.r, f"{name} has {k} rows"), .v = 0 }; }
+    return GotInt { .r = g.r, .v = k };
+}
+
+/// The column of Ints under this name: `n` of them, or up to `most` for -1.
+pub GotInts load_ints(Reader r, Str name, Int n, Int most) {
+    GotInt g = framed(r, name, 79, 8, n, most);
+    ListBuf(Int) none = ListBuf();
+    return GotInts { .r = to(g.r, g.r.at + g.v * 8), .v = ints_at(g.r.b, g.r.at, 0, g.v, none) };
+}
+List(Int) ints_at(List(UInt(8)) b, Int at, Int i, Int n, ListBuf(Int) o) { return if (i >= n) { o.finish() } else { ints_at(b, at, i + 1, n, o.push(number(b, at + i * 8, 8))) }; }
+
+/// The column of 32-bit whole numbers under this name, each from `low` to `high`.
+pub GotSmall load_small(Reader r, Str name, Int n, Int most, Int low, Int high) {
+    GotInt g = framed(r, name, 78, 4, n, most);
+    ListBuf(Int(32)) none = ListBuf();
+    List(Int(32)) v = small_at(g.r.b, g.r.at, 0, g.v, none);
+    Int bad = outside(v, low, high, 0);
+    Reader end = to(g.r, g.r.at + g.v * 4);
+    return GotSmall { .r = if (bad >= 0) { failed(end, f"{name} is {(Int)v[bad]} in row {bad}") } else { end }, .v = v };
+}
+List(Int(32)) small_at(List(UInt(8)) b, Int at, Int i, Int n, ListBuf(Int(32)) o) { return if (i >= n) { o.finish() } else { small_at(b, at, i + 1, n, o.push((Int(32))signed(number(b, at + i * 4, 4), 4))) }; }
+Int outside(List(Int(32)) v, Int low, Int high, Int i) { return if (i >= v.len()) { -1 } else { if ((Int)v[i] < low || (Int)v[i] > high) { i } else { outside(v, low, high, i + 1) } }; }
+
+/// The column of 32-bit floats under this name, none further than `far` from 0.
+pub GotFloats load_floats(Reader r, Str name, Int n, Int most, Float far) {
+    GotInt g = framed(r, name, 85, 4, n, most);
+    Int bad = unfit(g.r.b, g.r.at, 0, g.v, far);
+    if (bad >= 0) { return GotFloats { .r = failed(g.r, f"{name} is no fit number in row {bad}"), .v = [] }; }
+    ListBuf(Float(32)) none = ListBuf();
+    return GotFloats { .r = to(g.r, g.r.at + g.v * 4), .v = floats_at(g.r.b, g.r.at, 0, g.v, none) };
+}
+Int unfit(List(UInt(8)) b, Int at, Int i, Int n, Float far) {
+    if (i >= n) { return -1; }
+    Int bits = number(b, at + i * 4, 4);
+    if (!float_finite(bits)) { return i; }
+    Float v = (Float)float_of(bits);
+    return if (v > far || v < 0.0 - far) { i } else { unfit(b, at, i + 1, n, far) };
+}
+List(Float(32)) floats_at(List(UInt(8)) b, Int at, Int i, Int n, ListBuf(Float(32)) o) { return if (i >= n) { o.finish() } else { floats_at(b, at, i + 1, n, o.push(float_of(number(b, at + i * 4, 4)))) }; }
+
+Bool same(List(UInt(8)) a, List(UInt(8)) b, Int i) { return if (i >= a.len()) { true } else { if (a[i] != b[i]) { false } else { same(a, b, i + 1) } }; }
+
+/// The body of a file, if the file is whole.
+pub Result(List(UInt(8)), Str) load_file(List(UInt(8)) file) {
+    GotInt a = taken(Reader { .b = file, .at = 0, .why = "" }, 4);
+    if (a.r.why != "" || a.v != 3) { return Err("not a save"); }
+    Reader m = named(a.r, "phenom save");
+    if (m.why != "") { return Err("not a save"); }
+    GotInt n = taken(m, 2);
+    if (n.r.why != "" || file.len() - n.r.at < n.v) { return Err("the save is cut"); }
+    List(UInt(8)) body = file[n.r.at..n.r.at + n.v];
+    GotInt h = taken(to(n.r, n.r.at + n.v), 2);
+    if (h.r.why != "" || h.v != 32 || file.len() - h.r.at != 32) { return Err("the save is cut or longer than it says"); }
+    if (!same(sha256g(body), file[h.r.at..file.len()], 0)) { return Err("the save is damaged"); }
+    return Ok(body);
+}
+
+// ─── The file ──────────────────────────────────────────────────────────
+
+/// Writes a save so that a good one is there whatever happens: beside the
+/// old, then on the disk for good, then in its place. The one before is
+/// `path` with ".old" after it. "" or why not. `dir` is where `path` lies.
+@requires(filesystem)
+pub Str save_write(Str dir, Str path, List(UInt(8)) file) {
+    if (!filesystem.write_bytes(path + ".new", file) || !filesystem.sync(path + ".new")) { return "the save cannot be written"; }
+    if (filesystem.exists(path) && !filesystem.rename(path, path + ".old")) { return "the old save cannot be moved aside"; }
+    if (!filesystem.rename(path + ".new", path) || !filesystem.sync(dir)) { return "the save cannot be put in place"; }
+    return "";
+}

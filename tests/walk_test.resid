@@ -1,0 +1,150 @@
+// Bodies against ground and boxes.
+import "../engine/num.resid";
+import "../engine/place.resid";
+import "../engine/ground.resid";
+import "../engine/walk.resid";
+import "../engine/roll.resid";
+
+List(Int(32)) plain(Int n, Int i, Int east, Int north, ListBuf(Int(32)) b) {
+    if (i >= n) { return b.finish(); }
+    return plain(n, i + 1, east, north, b.push((Int(32))(i % 65 * east + i / 65 * north)));
+}
+// ground that rises `east` and `north` 128ths of a metre every two metres
+List(Int(32)) slope(Int east, Int north) { ListBuf(Int(32)) b = ListBuf(); return plain(4225, 0, east, north, b); }
+
+Boxes box(Boxes b, Float u, Float v, Float hx, Float hz, Float c, Float s, Float low, Float high) {
+    return Boxes { .u = b.u.concat([fl(u)]), .v = b.v.concat([fl(v)]), .hx = b.hx.concat([fl(hx)]), .hz = b.hz.concat([fl(hz)]),
+        .c = b.c.concat([fl(c)]), .s = b.s.concat([fl(s)]), .low = b.low.concat([fl(low)]), .high = b.high.concat([fl(high)]) };
+}
+Build man() { return Build { .wide = fl(0.3), .tall = fl(1.8), .step = fl(0.4) }; }
+Body at(Float u, Float y, Float v) { return Body { .u = fl(u), .y = fl(y), .v = fl(v), .rise = fl(0.0), .stands = true }; }
+Body go(Ground g, Body b, Float u, Float v, Int n) { return if (n <= 0) { b } else { go(g, walk(g, man(), b, fl(u), fl(v)), u, v, n - 1) }; }
+Bool about(Float(32) a, Float b) { return (Float)a > b - 0.01 && (Float)a < b + 0.01; }
+
+test "level ground, a second at three metres a second" {
+    Body b = go(ground_of(0, slope(0, 0), boxes_none(), things_none()), at(10.0, 0.0, 10.0), 3.0, -1.0, 60);
+    expect(about(b.u, 13.0) && about(b.v, 9.0) && b.y == fl(0.0) && b.stands).toEqual(true);
+}
+
+test "it stops at a wall and slides along it" {
+    Ground g = ground_of(0, slope(0, 0), box(boxes_none(), 20.0, 10.0, 0.1, 8.0, 1.0, 0.0, 0.0, 3.0), things_none());
+    Body a = go(g, at(18.0, 0.0, 10.0), 5.0, 0.0, 120);
+    expect(about(a.u, 19.6) && about(a.v, 10.0)).toEqual(true);
+    Body b = go(g, at(18.0, 0.0, 5.0), 5.0, 3.0, 120);
+    expect(about(b.u, 19.6) && about(b.v, 11.0)).toEqual(true);
+    // past the wall's end it goes on
+    Body c = go(g, b, 5.0, 3.0, 240);
+    expect(c.u > fl(25.0)).toEqual(true);
+}
+
+test "a turned wall turns the slide" {
+    // 3-4-5: the wall runs along (0.6, 0.8)
+    Ground g = ground_of(0, slope(0, 0), box(boxes_none(), 20.0, 10.0, 9.0, 0.1, 0.6, 0.8, 0.0, 3.0), things_none());
+    Body a = go(g, at(18.0, 0.0, 10.0), 5.0, 0.0, 60);
+    // its speed along the wall is 5 * 0.6
+    expect(a.v > fl(11.0) && a.v < fl(12.5)).toEqual(true);
+    Float(32) off = (a.u - fl(20.0)) * fl(-0.8) + (a.v - fl(10.0)) * fl(0.6);
+    expect(about(off, 0.4)).toEqual(true);
+}
+
+test "up a stair, not up a table" {
+    Boxes stair = box(box(box(boxes_none(), 20.0, 10.0, 0.5, 4.0, 1.0, 0.0, 0.0, 0.3), 21.0, 10.0, 0.5, 4.0, 1.0, 0.0, 0.0, 0.6), 24.0, 10.0, 2.5, 4.0, 1.0, 0.0, 0.0, 0.9);
+    Body a = go(ground_of(0, slope(0, 0), stair, things_none()), at(18.0, 0.0, 10.0), 3.0, 0.0, 90);
+    expect(about(a.y, 0.9)).toEqual(true);
+    Body b = go(ground_of(0, slope(0, 0), box(boxes_none(), 24.0, 10.0, 4.0, 4.0, 1.0, 0.0, 0.0, 0.9), things_none()), at(18.0, 0.0, 10.0), 3.0, 0.0, 90);
+    expect(about(b.y, 0.0) && about(b.u, 19.7)).toEqual(true);
+}
+
+test "off a roof it falls and lands" {
+    Ground g = ground_of(0, slope(0, 0), box(boxes_none(), 24.0, 10.0, 4.0, 4.0, 1.0, 0.0, 0.0, 5.0), things_none());
+    Body a = go(g, at(27.0, 5.0, 10.0), 4.0, 0.0, 40);
+    expect(a.stands).toEqual(false);
+    Body b = go(g, a, 4.0, 0.0, 60);
+    expect(b.stands && b.y == fl(0.0)).toEqual(true);
+}
+
+test "under a floor too low to stand it does not go" {
+    Ground g = ground_of(0, slope(0, 0), box(boxes_none(), 24.0, 10.0, 4.0, 4.0, 1.0, 0.0, 1.5, 2.0), things_none());
+    expect(about(go(g, at(18.0, 0.0, 10.0), 3.0, 0.0, 120).u, 19.7)).toEqual(true);
+    Ground h = ground_of(0, slope(0, 0), box(boxes_none(), 24.0, 10.0, 4.0, 4.0, 1.0, 0.0, 1.9, 2.4), things_none());
+    expect(go(h, at(18.0, 0.0, 10.0), 3.0, 0.0, 120).u > fl(23.0)).toEqual(true);
+}
+
+test "up a hill, not up a cliff" {
+    // 1 in 2, then 3 in 2
+    Body a = go(ground_of(0, slope(128, 0), boxes_none(), things_none()), at(10.0, 5.0, 10.0), 3.0, 0.0, 60);
+    expect(about(a.u, 13.0) && about(a.y, 6.5) && a.stands).toEqual(true);
+    Body b = go(ground_of(0, slope(384, 0), boxes_none(), things_none()), at(10.0, 15.0, 10.0), 3.0, 0.0, 60);
+    expect(b.u < fl(10.0) && b.stands).toEqual(true);
+}
+
+test "heights agree along the border of two cells" {
+    Ground g = ground_of(0, slope(7, -3), boxes_none(), things_none());
+    Rise a = rise(g, fl(128.0), fl(77.3));
+    Rise b = rise(ground_of(1, slope(7, -3), boxes_none(), things_none()), fl(0.0), fl(77.3));
+    expect(about(a.y - b.y, 3.5)).toEqual(true);
+}
+
+test "out of a huge box a metre at a time" {
+    Ground g = ground_of(0, slope(0, 0), box(boxes_none(), 60.0, 64.0, 30.0, 50.0, 1.0, 0.0, -1.0, 9.0), things_none());
+    Body a = go(g, at(80.0, 0.0, 64.0), -5.0, 0.0, 1);
+    expect(about(a.u, 81.0) && about(a.v, 64.0)).toEqual(true);
+    expect(about(go(g, a, -5.0, 0.0, 60).u, 90.3)).toEqual(true);
+}
+
+// ─── Never in a wall, never through one ────────────────────────────────
+
+Float part_of(Int seed, Int i, Int use) { return (Float)roll_part(seed, i, 0, use); }
+Boxes strewn(Int seed, Int n, Int i, Boxes b) {
+    if (i >= n) { return b; }
+    Int t = roll(seed, i, 0, 5) % 4;
+    Float c = if (t == 0) { 1.0 } else { if (t == 1) { 0.6 } else { if (t == 2) { -0.28 } else { 0.0 } } };
+    Float s = if (t == 0) { 0.0 } else { if (t == 1) { 0.8 } else { if (t == 2) { 0.96 } else { -1.0 } } };
+    Float low = if (roll(seed, i, 0, 6) % 3 == 0) { part_of(seed, i, 7) * 3.0 } else { -1.0 };
+    Boxes one = box(b, 34.0 + part_of(seed, i, 1) * 28.0, 34.0 + part_of(seed, i, 2) * 28.0, 0.05 + part_of(seed, i, 3) * 3.0, 0.05 + part_of(seed, i, 4), c, s, low, low + 0.2 + part_of(seed, i, 8) * 4.0);
+    return strewn(seed, n, i + 1, one);
+}
+// a yard 32 m wide with a wall 10 cm thick around it, 50 m high
+Boxes yard() {
+    Boxes a = box(boxes_none(), 48.0, 32.0, 16.0, 0.05, 1.0, 0.0, -90.0, 50.0);
+    Boxes b = box(a, 48.0, 64.0, 16.0, 0.05, 1.0, 0.0, -90.0, 50.0);
+    return box(box(b, 32.0, 48.0, 0.05, 16.0, 1.0, 0.0, -90.0, 50.0), 64.0, 48.0, 0.05, 16.0, 1.0, 0.0, -90.0, 50.0);
+}
+
+// How deep the body is in the worst wall.
+Float(32) deep(Ground g, Body b, Int i, Float(32) worst) {
+    if (i >= g.boxes.u.len()) { return worst; }
+    if (g.boxes.high[i] <= b.y + fl(0.41) || g.boxes.low[i] >= b.y + fl(1.79)) { return deep(g, b, i + 1, worst); }
+    Float(32) u = b.u - g.boxes.u[i];
+    Float(32) v = b.v - g.boxes.v[i];
+    Float(32) a = u * g.boxes.c[i] + v * g.boxes.s[i];
+    Float(32) c = v * g.boxes.c[i] - u * g.boxes.s[i];
+    Float(32) ea = a - clamp(a, fl(0.0) - g.boxes.hx[i], g.boxes.hx[i]);
+    Float(32) ec = c - clamp(c, fl(0.0) - g.boxes.hz[i], g.boxes.hz[i]);
+    return deep(g, b, i + 1, max(worst, fl(0.3) - root(ea * ea + ec * ec)));
+}
+
+type Tried = { Int bad; Int moved; Body last; };
+Tried wander(Ground g, Int seed, Body b, Int k, Int n, Int bad, Int moved) {
+    if (k >= n) { return Tried { .bad = bad, .moved = moved, .last = b }; }
+    Float(32) u = (roll_part(seed, k / 40, 1, 9) - fl(0.5)) * fl(120.0);
+    Float(32) v = (roll_part(seed, k / 40, 1, 10) - fl(0.5)) * fl(120.0);
+    Body j = if (b.stands && k % 97 == 0) { Body { .u = b.u, .y = b.y, .v = b.v, .rise = fl(5.0), .stands = false } } else { b };
+    Body c = walk(g, man(), j, u, v);
+    Bool gone = c.u < fl(32.3) || c.u > fl(63.7) || c.v < fl(32.3) || c.v > fl(63.7);
+    Int worse = if (gone || deep(g, c, 0, fl(0.0)) > fl(0.002)) { 1 } else { 0 };
+    return wander(g, seed, c, k + 1, n, bad + worse, moved + (if (c.u != b.u || c.v != b.v) { 1 } else { 0 }));
+}
+Tried yards(Int seed, Int n, Tried t) {
+    if (seed >= n) { return t; }
+    Ground g = ground_of(0, slope(seed % 5 * 20, 0 - seed % 3 * 30), strewn(seed, 24, 0, yard()), things_none());
+    // dropped in from above everything
+    Tried a = wander(g, seed, Body { .u = fl(48.0), .y = fl(40.0), .v = fl(48.0), .rise = fl(0.0), .stands = false }, 0, 4000, 0, 0);
+    return yards(seed + 1, n, Tried { .bad = t.bad + a.bad, .moved = t.moved + a.moved, .last = a.last });
+}
+test "120 yards of boxes, 4,000 ticks each at up to 85 m/s: never in a wall nor out" {
+    Tried t = yards(0, 120, Tried { .bad = 0, .moved = 0, .last = at(0.0, 0.0, 0.0) });
+    expect(t.bad).toEqual(0);
+    println(f"{t.moved} of 480000 moved");
+    expect(t.moved > 100000).toEqual(true);
+}

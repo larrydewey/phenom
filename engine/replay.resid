@@ -8,6 +8,7 @@
 //
 // All numbers are little-endian. Reading is total: a file that is not
 // exactly this is an Err.
+import "bytes.resid";
 
 /// What the player did in one tick: the stick from -127 to 127 each way,
 /// and the buttons held, one bit each.
@@ -22,10 +23,6 @@ pub Input input_none() { return Input { .walk_x = 0, .walk_z = 0, .buttons = 0 }
 /// The most ticks a replay holds, a little over a day.
 pub Int replay_ticks_max() { return 6000000; }
 
-ListBuf(UInt(8)) put(ListBuf(UInt(8)) b, Int v, Int n) {
-    if (n <= 0) { return b; }
-    return put(b.push((UInt(8))(v & 255)), v >> 8, n - 1);
-}
 ListBuf(UInt(8)) put_inputs(ListBuf(UInt(8)) b, List(Input) v, Int i) {
     if (i >= v.len()) { return b; }
     return put_inputs(put(put(put(b, v[i].walk_x, 1), v[i].walk_z, 1), v[i].buttons, 4), v, i + 1);
@@ -42,8 +39,6 @@ pub List(UInt(8)) replay_bytes(Replay r) {
     return put_sums(put_inputs(head, r.inputs, 0), r.sums, 0).finish();
 }
 
-// The n bytes at `at`, which are there.
-Int number(List(UInt(8)) b, Int at, Int n) { return if (n <= 0) { 0 } else { (number(b, at + 1, n - 1) << 8) | (Int)b[at] }; }
 Int stick(Int v) { return if (v > 127) { v - 256 } else { v }; }
 
 List(Input) inputs_at(List(UInt(8)) b, Int at, Int i, Int n, ListBuf(Input) out) {

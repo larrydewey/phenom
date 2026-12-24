@@ -1,0 +1,70 @@
+// A made-up land of hills, houses and beasts, cell by cell. In the baker's
+// place until there is one (DESIGN.md §12).
+import "../../engine/num.resid";
+import "../../engine/ground.resid";
+import "../../engine/pack.resid";
+import "../../engine/roll.resid";
+
+// A height at a corner of a square `step` posts wide, up to `size`.
+Float knot(Int seed, Int step, Int x, Int z, Int size) { return (Float)(roll(seed, x, z, step) % (size * 128)); }
+Float eased(Float t) { return t * t * (3.0 - 2.0 * t); }
+// Hills of one width, smooth between corners.
+Float hills(Int seed, Int x, Int z, Int step, Int size) {
+    Int i = x / step;
+    Int j = z / step;
+    Float u = eased((Float)(x % step) / (Float)step);
+    Float v = eased((Float)(z % step) / (Float)step);
+    Float a = knot(seed, step, i, j, size) * (1.0 - u) + knot(seed, step, i + 1, j, size) * u;
+    Float b = knot(seed, step, i, j + 1, size) * (1.0 - u) + knot(seed, step, i + 1, j + 1, size) * u;
+    return a * (1.0 - v) + b * v;
+}
+// The height of a post, counted across the whole world: 1/128 m.
+Int height(Int seed, Int x, Int z) { return (Int)(hills(seed, x, z, 256, 90) + hills(seed, x, z, 64, 14) + hills(seed, x, z, 16, 2)); }
+
+List(Int) heights(Int seed, Int cx, Int cz, Int i, ListBuf(Int) out) {
+    if (i >= posts() * posts()) { return out.finish(); }
+    return heights(seed, cx, cz, i + 1, out.push(height(seed, cx * 64 + i % posts(), cz * 64 + i / posts())));
+}
+
+// A house: four walls with a door in one, a floor and a step before it.
+// Everything in 1/1024 m around its middle, before it is turned.
+type Part = { Int u; Int v; Int hx; Int hz; Int low; Int high; };
+List(Part) house() {
+    return [Part { .u = 0, .v = -4096, .hx = 5120, .hz = 128, .low = -2048, .high = 3072 },
+        Part { .u = -5120, .v = 0, .hx = 128, .hz = 4096, .low = -2048, .high = 3072 },
+        Part { .u = 5120, .v = 0, .hx = 128, .hz = 4096, .low = -2048, .high = 3072 },
+        Part { .u = -3072, .v = 4096, .hx = 2048, .hz = 128, .low = -2048, .high = 3072 },
+        Part { .u = 3072, .v = 4096, .hx = 2048, .hz = 128, .low = -2048, .high = 3072 },
+        Part { .u = 0, .v = 0, .hx = 5120, .hz = 4096, .low = -2048, .high = 205 },
+        Part { .u = 0, .v = 0, .hx = 5632, .hz = 4608, .low = 3072, .high = 3277 }];
+}
+// Turns whose cosine and sine are near enough 16,384ths.
+List(Int) turns() { return [16384, 0, 9830, 13107, -4588, 15729, 0, -16384, 13107, -9830, 15124, 6302]; }
+
+List(Crate) built(List(Part) p, Int u, Int v, Int c, Int s, Int y, Int i, List(Crate) out) {
+    if (i >= p.len()) { return out; }
+    Part q = p[i];
+    return built(p, u, v, c, s, y, i + 1, out.concat([Crate { .u = u + (q.u * c - q.v * s) / 16384, .v = v + (q.u * s + q.v * c) / 16384, .hx = q.hx, .hz = q.hz, .c = c, .s = s, .low = y + q.low, .high = y + q.high }]));
+}
+// One cell in three has a house, wholly inside it.
+List(Crate) houses(Int seed, Int cx, Int cz) {
+    if (roll(seed, cx, cz, 1000) % 3 != 0) { return []; }
+    Int t = roll(seed, cx, cz, 1001) % 6 * 2;
+    Int i = 12 + roll(seed, cx, cz, 1002) % 40;
+    Int j = 12 + roll(seed, cx, cz, 1003) % 40;
+    return built(house(), i * 2048, j * 2048, turns()[t], turns()[t + 1], height(seed, cx * 64 + i, cz * 64 + j) * 8, 0, []);
+}
+
+Things beasts(Int seed, Int cx, Int cz, Int n, Int i, Things t) {
+    if (i >= n) { return t; }
+    return beasts(seed, cx, cz, n, i + 1, Things { .kind = t.kind.concat([(Int(32))(roll(seed, cx, cz, 2000 + i) % 3)]),
+        .u = t.u.concat([(Int(32))(roll(seed, cx, cz, 3000 + i) % 16384)]), .v = t.v.concat([(Int(32))(roll(seed, cx, cz, 4000 + i) % 16384)]) });
+}
+
+/// Cell c of the land of this seed, as its file.
+pub List(UInt(8)) made_cell(Int seed, Region r, Int c) {
+    Int cx = c % r.wide;
+    Int cz = c / r.wide;
+    ListBuf(Int) none = ListBuf();
+    return cell_bytes(c, heights(seed, cx, cz, 0, none), houses(seed, cx, cz), beasts(seed, cx, cz, 2 + roll(seed, cx, cz, 1004) % 9, 0, things_none()));
+}

@@ -192,8 +192,9 @@ Disk speed must not change what happens. So:
 
 One long-lived region reads files, checks and unpacks them. It holds
 `filesystem(readonly)` for the content folder and nothing else. The World never
-touches a file. It needs a channel between a region and the function that
-started it, which Resid does not have (§21, N2).
+touches a file. Cells are asked for and handed over through channels. Each cell
+has its length and SHA-256 in the pack's head, so a damaged one is refused by
+name.
 
 ### 5.4 Far away
 
@@ -208,6 +209,13 @@ test checks that going out and back loses nothing.
 The baked world is never edited. Each cell has a **change record**: things
 taken, killed, built, terrain raised. It is applied when the cell loads, and it
 is what a save holds (§18).
+
+**Built so far** (`engine/ground.resid`, `pack.resid`, `stream.resid`, and
+`games/ride`): Ground and Things in one part of the file, and no Looks. A tick is
+*given* the cells that must come in on it, so it can neither wait nor read. Two
+things are simpler than planned: walls are upright boxes found through squares of
+8 m, in place of the baked tree of §7, and the change record is one list for the
+whole world, searched when a cell comes in.
 
 ## 6. Positions
 
@@ -497,6 +505,12 @@ four players, or a dedicated server, which is the same program without drawing.
   it. The player is told.
 - **A save is untrusted input.** People share saves.
 
+**Built so far** (`engine/save.resid`, `games/ride/keep.resid`): all but the
+versions, the missing mods and offering the previous save, which is kept but must
+be chosen by hand. Checking a loaded save covers everything the schedule relies
+on, such as ids that lead to their row and beasts that have ground under them.
+A save names its pack and is refused with another.
+
 ## 19. Interface, text and tools
 
 Not on the original list, but Veilmark is a large interface with a world behind
@@ -601,6 +615,7 @@ Each step ends in something that runs, with its numbers written down.
    *Done, §25.*
 3. **Ground:** cells, streaming, characters, saves. *Test: cross the whole world
    at a gallop without drawing, save and load on the way, x86 and ARM.*
+   *Done under emulation for ARM, §25; not on a device.*
 4. **Baker:** glTF, images, sound, data tables, scenes. *Test: every Veilmark
    asset bakes; hostile files are refused.*
 5. **Picture:** GPU host, shaders, the P14s level. *Test: Ashford's square at 60
@@ -662,6 +677,33 @@ Still open, with this document's proposal:
   creeping in.
 
 ## 25. Measured
+
+**The ground step, 2026-12-24.** `games/ride`: a rider gallops at up to 14 m/s
+from one end to the other of a made-up land 8 km long and 2 km wide, 48,000 ticks
+or 13 minutes. The land has hills, houses and about 6 beasts in each cell. They
+graze, flee, get struck, and are remembered when they are left behind. On a cloud
+machine with 4 shared cores, not the P14s:
+
+| | middle | one in a hundred | most |
+|---|---:|---:|---:|
+| Tick, with 200 to 400 beasts and 60 to 100 cells | 0.09 ms | 0.2 ms | 0.4 to 4 ms |
+| Handing a world to the region that saves | 0.03 ms | | |
+| One character's step on ground among 120 yards | 0.001 ms | | |
+
+- The world at the end is the same, bit for bit, with a slow disk, with a save
+  on the way, going on from that save, and on ARM under emulation, which also went
+  on from a save made on x86.
+- **Disk.** A cell is asked for when its near edge is at least 640 m away, and
+  must be there at 384 m, 18 seconds later at a gallop. Played for 50 seconds at
+  60 ticks a second, no tick after the first waited for one, even when every read
+  took 100 ms. At 500 ms the longest wait was 10 s, and the world was still the
+  same.
+- 1,500 saves with bytes changed inside their body were each refused or played on.
+- A character is an **upright cylinder**, not yet the capsule of §8. It climbs
+  steps and slopes, slides along walls and falls. Moving ground is not built.
+- **Not measured:** the P14s, any ARM device, and a land with as much in a cell as
+  Veilmark's.
+
 
 **The world step, 2026-12-24.** `games/walkers`: 10,000 people walk about a
 square 512 m wide, keep clear of each other, throw bolts, are hurt, fall and are

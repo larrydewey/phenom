@@ -34,10 +34,36 @@ done
 "$W/walkers" play "$W/run" 9999 0 > "$W/out"; [ $? = 1 ] && grep -q "another world by tick 16" "$W/out" && ok || bad "a different world passes"
 head -c 100 "$W/run" > "$W/cut"; "$W/walkers" play "$W/cut" 10000 0 > "$W/out"; [ $? = 2 ] && ok || bad "a cut replay is read"
 
+# The ride: a land of 64 by 12 cells crossed from end to end, read cell by
+# cell. Whether the disk is slow, and whether it was saved and gone on with on
+# the way, the world is the same.
+if "$RESIDC" "$PWD/games/ride/main.resid" -o "$W/ride" --own-report "$W/own-ride" > "$W/log" 2>&1 \
+    && "$RESIDC" "$PWD/games/ride/make.resid" -o "$W/make" > "$W/log" 2>&1 && "$W/make" "$W/land" 64 12 5 > /dev/null; then ok; else bad "games/ride does not build"; tail -20 "$W/log"; fi
+mkdir "$W/saves"
+"$W/ride" go "$W/land" 48000 0 > "$W/across" 2> "$W/log" || bad "the ride: $(cat "$W/across")"
+grep -qE 'rider in cell [0-9]+, ' "$W/across" && [ $(($(sed 's/.*in cell \([0-9]*\),.*/\1/' "$W/across") % 64)) = 63 ] && ok || bad "the ride does not cross the land: $(cat "$W/across")"
+"$W/ride" save "$W/land" 48000 0 "$W/saves" 20011 2> /dev/null | cmp -s - "$W/across" && ok || bad "saving changes the world"
+"$W/ride" on "$W/land" "$W/saves/ride.save" 48000 0 2> /dev/null | cmp -s - "$W/across" && ok || bad "going on from a save is another world"
+"$W/ride" go "$W/land" 5000 0 2> /dev/null > "$W/a"; "$W/ride" go "$W/land" 5000 20 2> /dev/null | cmp -s - "$W/a" && ok || bad "a slow disk changes the world"
+# A second save leaves the first as .old; a damaged save, another land's and a
+# damaged cell are refused by name.
+"$W/ride" save "$W/land" 300 0 "$W/saves" 200 > /dev/null 2>&1; [ -s "$W/saves/ride.save.old" ] && [ ! -e "$W/saves/ride.save.new" ] && ok || bad "the save before is not kept"
+head -c 3000 "$W/saves/ride.save" > "$W/cut"; "$W/ride" on "$W/land" "$W/cut" 400 0 > "$W/out" 2>&1; [ $? = 2 ] && grep -q "the save is cut" "$W/out" && ok || bad "a cut save: $(cat "$W/out")"
+"$W/make" "$W/other" 64 12 6 > /dev/null; "$W/ride" on "$W/other" "$W/saves/ride.save" 400 0 > "$W/out" 2>&1; [ $? = 2 ] && grep -q "another world" "$W/out" && ok || bad "another land's save: $(cat "$W/out")"
+python3 -I - "$W/other" <<'EOF'
+import sys
+f = open(sys.argv[1], "r+b"); b = bytearray(f.read())
+at = 21 + 768 * 36 + 100
+for c in range(768):
+    b[at] ^= 1; at += int.from_bytes(b[21 + c * 36:25 + c * 36], "little")
+f.seek(0); f.write(b)
+EOF
+"$W/ride" go "$W/other" 400 0 > "$W/out" 2>&1; [ $? = 1 ] && grep -q "its bytes are not the ones" "$W/out" && ok || bad "a damaged cell: $(cat "$W/out")"
+
 # Where the compiler may copy a list or a record of the engine or the game
 # rather than write into it. A new line here is a column that something keeps
 # alive (DESIGN.md §24).
-grep '^own ' "$W/own" | grep -v 'inplace$' | grep -v 'argbad (fresh)' | grep -v '^own __mlib_' | sed -E 's/__m[A-Za-z0-9_]*_(engine|games_[a-z0-9]+)_([a-z0-9]+)_resid__/\2./g; s/__rs[0-9]+//g' | sort -u > "$W/copies"
+cat "$W/own" "$W/own-ride" | grep '^own ' | grep -v 'inplace$' | grep -v 'argbad (fresh)' | grep -v '^own __mlib_' | sed -E 's/__m[A-Za-z0-9_]*_(engine|games_[a-z0-9]+)_([a-z0-9]+)_resid__/\2./g; s/__rs[0-9]+//g' | sort -u > "$W/copies"
 [ "${1:-}" = --copies ] && cp "$W/copies" tests/copies.txt
 if diff tests/copies.txt "$W/copies" > "$W/diff"; then ok; else bad "other copies than tests/copies.txt says (< there, > now)"; cat "$W/diff"; fi
 

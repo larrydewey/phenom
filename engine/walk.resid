@@ -1,0 +1,224 @@
+// Bodies that walk: people, horses, beasts (DESIGN.md §8). A body is an
+// upright cylinder that is moved, not pushed by forces: it slides along
+// walls, steps up what is low, stands on what it is over, falls, and cannot
+// climb a slope that is too steep.
+//
+// It never ends inside a wall and never goes through one, whatever it is
+// asked to do: a move is at most a metre a tick, and it is swept.
+import "num.resid";
+import "place.resid";
+import "ground.resid";
+
+/// What a kind of body is like, in metres. `wide`: from its middle to its
+/// side, at most 1. `step`: the highest thing it steps up on.
+type Build = { Float(32) wide; Float(32) tall; Float(32) step; };
+
+/// A body in one cell. `rise`: metres a second upwards. `stands`: on
+/// something rather than in the air.
+type Body = { Float(32) u; Float(32) y; Float(32) v; Float(32) rise; Bool stands; };
+
+/// What gravity adds to a fall, metres a second each second.
+pub Float(32) gravity() { return fl(9.8125); }
+
+/// The furthest a body goes in one tick, in metres.
+pub Float(32) reach() { return fl(1.0); }
+
+Float(32) part() { return fl(0.016666666); }
+Float(32) skin() { return fl(0.001); }
+Float(32) none() { return fl(0.0); }
+
+type Way = { Float(32) u; Float(32) v; };
+Float(32) dot(Way a, Way b) { return a.u * b.u + a.v * b.v; }
+
+// Box i as the way (u, v) looks from its middle, turned with it.
+Way turned(Boxes b, Int i, Float(32) u, Float(32) v) { return Way { .u = u * b.c[i] + v * b.s[i], .v = v * b.c[i] - u * b.s[i] }; }
+Way unturned(Boxes b, Int i, Way w) { return Way { .u = w.u * b.c[i] - w.v * b.s[i], .v = w.u * b.s[i] + w.v * b.c[i] }; }
+
+// Where a circle of radius r touches: the part of the way gone (more than 1:
+// never), and which way the wall faces.
+type Hit = { Float(32) t; Way n; };
+Hit miss() { return Hit { .t = fl(2.0), .n = Way { .u = none(), .v = none() } }; }
+
+// A point going from p by d against a circle of radius r around the corner c.
+Hit corner(Way p, Way d, Float(32) cu, Float(32) cv, Float(32) r) {
+    Way o = Way { .u = p.u - cu, .v = p.v - cv };
+    Float(32) a = dot(d, d);
+    Float(32) b = dot(o, d);
+    Float(32) c = dot(o, o) - r * r;
+    if (b >= none() || !(a > none())) { return miss(); }
+    if (c <= none()) { return Hit { .t = none(), .n = unit(o) }; }
+    Float(32) q = b * b - a * c;
+    if (q < none()) { return miss(); }
+    Float(32) t = (none() - b - root(q)) / a;
+    return Hit { .t = max(t, none()), .n = unit(Way { .u = o.u + d.u * t, .v = o.v + d.v * t }) };
+}
+
+Way unit(Way w) {
+    Float(32) far = root(dot(w, w));
+    return if (far > none()) { Way { .u = w.u / far, .v = w.v / far } } else { Way { .u = fl(1.0), .v = none() } };
+}
+
+// When a point at p going by d enters the span -h to h along one axis, and
+// when it leaves it.
+type Span = { Float(32) from; Float(32) to; };
+Span span(Float(32) p, Float(32) d, Float(32) h) {
+    if (d == none()) { return if (p > none() - h && p < h) { Span { .from = fl(-1.0), .to = fl(2.0) } } else { Span { .from = fl(2.0), .to = fl(-1.0) } }; }
+    Float(32) a = (none() - h - p) / d;
+    Float(32) b = (h - p) / d;
+    return if (a < b) { Span { .from = a, .to = b } } else { Span { .from = b, .to = a } };
+}
+
+// A circle of radius r from p by d against a box of half widths hu and hv
+// around the origin: a point against the box grown by r, whose corners are
+// round. The circle starts outside.
+Hit sweep(Way p, Way d, Float(32) hu, Float(32) hv, Float(32) r) {
+    Span a = span(p.u, d.u, hu + r);
+    Span b = span(p.v, d.v, hv + r);
+    Float(32) from = max(a.from, b.from);
+    if (from > min(a.to, b.to) || from > fl(1.0) || min(a.to, b.to) < none()) { return miss(); }
+    Float(32) t = max(from, none());
+    Float(32) u = p.u + d.u * t;
+    Float(32) v = p.v + d.v * t;
+    Bool ends = u < none() - hu || u > hu;
+    if (ends && (v < none() - hv || v > hv)) {
+        // it enters the grown box where a round corner is
+        return corner(p, d, if (u > none()) { hu } else { none() - hu }, if (v > none()) { hv } else { none() - hv }, r);
+    }
+    if (from < none() && !(u <= none() - hu || u >= hu || v <= none() - hv || v >= hv)) { return miss(); }
+    Way n = if (if (from < none()) { ends } else { a.from >= b.from }) { Way { .u = if (u > none()) { fl(1.0) } else { fl(-1.0) }, .v = none() } } else { Way { .u = none(), .v = if (v > none()) { fl(1.0) } else { fl(-1.0) } } };
+    return if (dot(n, d) < none()) { Hit { .t = t, .n = n } } else { miss() };
+}
+
+// How far the circle at p must go, and which way, to be out of the box; 0
+// when it is out.
+Hit within(Way p, Float(32) hu, Float(32) hv, Float(32) r) {
+    Float(32) cu = clamp(p.u, none() - hu, hu);
+    Float(32) cv = clamp(p.v, none() - hv, hv);
+    Way o = Way { .u = p.u - cu, .v = p.v - cv };
+    Float(32) q = dot(o, o);
+    if (q >= r * r) { return Hit { .t = none(), .n = o }; }
+    if (q > none()) { return Hit { .t = r - root(q), .n = unit(o) }; }
+    // the middle itself is inside: out by the nearest side
+    Float(32) du = hu - (if (p.u < none()) { none() - p.u } else { p.u });
+    Float(32) dv = hv - (if (p.v < none()) { none() - p.v } else { p.v });
+    return if (du < dv) { Hit { .t = du + r, .n = Way { .u = if (p.u < none()) { fl(-1.0) } else { fl(1.0) }, .v = none() } } }
+        else { Hit { .t = dv + r, .n = Way { .u = none(), .v = if (p.v < none()) { fl(-1.0) } else { fl(1.0) } } } };
+}
+
+// Box i is a wall to a body whose feet are at y: neither under its step nor
+// over its head.
+Bool wall(Boxes b, Int i, Build k, Float(32) y) { return b.high[i] > y + k.step && b.low[i] < y + k.tall; }
+
+Hit first(Ground g, Build k, Float(32) y, Way p, Way d, Int at, Int end, Hit best) {
+    if (at >= end) { return best; }
+    Int i = (Int)g.box[at];
+    if (!wall(g.boxes, i, k, y)) { return first(g, k, y, p, d, at + 1, end, best); }
+    Hit h = sweep(turned(g.boxes, i, p.u - g.boxes.u[i], p.v - g.boxes.v[i]), turned(g.boxes, i, d.u, d.v), g.boxes.hx[i], g.boxes.hz[i], k.wide);
+    return first(g, k, y, p, d, at + 1, end, if (h.t < best.t) { Hit { .t = h.t, .n = unturned(g.boxes, i, h.n) } } else { best });
+}
+
+// Along d, and along each wall it meets, four at most.
+Way slid(Ground g, Build k, Float(32) y, Int from, Int end, Way p, Way d, Way asked, Int left) {
+    Float(32) far = root(dot(d, d));
+    if (left <= 0 || far < fl(0.0001)) { return p; }
+    Hit h = first(g, k, y, p, d, from, end, miss());
+    if (h.t > fl(1.0)) { return Way { .u = p.u + d.u, .v = p.v + d.v }; }
+    Float(32) t = max(h.t - skin() / far, none());
+    Way q = Way { .u = p.u + d.u * t, .v = p.v + d.v * t };
+    Float(32) rest = fl(1.0) - t;
+    Float(32) into = dot(d, h.n) * rest;
+    Way d2 = Way { .u = d.u * rest - h.n.u * into, .v = d.v * rest - h.n.v * into };
+    // turned back on itself in a corner: it stops there
+    if (dot(d2, asked) <= none()) { return q; }
+    return slid(g, k, y, from, end, q, d2, asked, left - 1);
+}
+
+// Out of every wall it stands in, by the shortest way each.
+Way out(Ground g, Build k, Float(32) y, Int at, Int end, Way p) {
+    if (at >= end) { return p; }
+    Int i = (Int)g.box[at];
+    if (!wall(g.boxes, i, k, y)) { return out(g, k, y, at + 1, end, p); }
+    Hit h = within(turned(g.boxes, i, p.u - g.boxes.u[i], p.v - g.boxes.v[i]), g.boxes.hx[i], g.boxes.hz[i], k.wide);
+    if (!(h.t > none())) { return out(g, k, y, at + 1, end, p); }
+    Way n = unturned(g.boxes, i, h.n);
+    Float(32) by = h.t + skin();
+    return out(g, k, y, at + 1, end, Way { .u = p.u + n.u * by, .v = p.v + n.v * by });
+}
+
+Bool clear(Ground g, Build k, Float(32) y, Int at, Int end, Way p) {
+    if (at >= end) { return true; }
+    Int i = (Int)g.box[at];
+    if (wall(g.boxes, i, k, y) && within(turned(g.boxes, i, p.u - g.boxes.u[i], p.v - g.boxes.v[i]), g.boxes.hx[i], g.boxes.hz[i], k.wide).t > none()) { return false; }
+    return clear(g, k, y, at + 1, end, p);
+}
+
+// What is under it and over it: the highest box top it can step on, at least
+// `floor`, and the lowest underside above its feet.
+type Room = { Float(32) floor; Float(32) roof; };
+Room room(Ground g, Build k, Float(32) y, Int at, Int end, Way p, Room m) {
+    if (at >= end) { return m; }
+    Int i = (Int)g.box[at];
+    Boxes b = g.boxes;
+    if (!(within(turned(b, i, p.u - b.u[i], p.v - b.v[i]), b.hx[i], b.hz[i], k.wide).t > none())) { return room(g, k, y, at + 1, end, p, m); }
+    Bool under = b.high[i] <= y + k.step;
+    return room(g, k, y, at + 1, end, p, Room { .floor = if (under) { max(m.floor, b.high[i]) } else { m.floor }, .roof = if (under) { m.roof } else { min(m.roof, b.low[i]) } });
+}
+
+// Steeper than this, the square of metres a metre, is no footing: 46 degrees.
+Float(32) steep() { return fl(1.0723); }
+
+// The step asked for, less what would climb a steep slope, plus what slips
+// down one.
+Way footing(Ground g, Body b, Way d) {
+    if (!b.stands) { return d; }
+    Rise r = rise(g, b.u, b.v);
+    Float(32) q = r.east * r.east + r.north * r.north;
+    if (q <= steep() || b.y > r.y + fl(0.05)) { return d; }
+    Float(32) up = max(d.u * r.east + d.v * r.north, none()) / q;
+    Float(32) slip = fl(0.05) / root(q);
+    return Way { .u = d.u - r.east * (up + slip), .v = d.v - r.north * (up + slip) };
+}
+
+// No more than a metre.
+Way capped(Way d) {
+    Float(32) q = dot(d, d);
+    if (q <= reach() * reach()) { return d; }
+    Float(32) far = root(q);
+    return Way { .u = d.u / far, .v = d.v / far };
+}
+
+/// A body one tick on, having asked to go at `u` east and `v` north, metres
+/// a second. The cell is the one it is in; it may end up to a metre out.
+pub Body walk(Ground g, Build k, Body b, Float(32) u, Float(32) v) {
+    Int q = square_of(b.u, b.v);
+    Int from = (Int)g.start[q];
+    Int end = (Int)g.start[q + 1];
+    Way asked = capped(footing(g, b, Way { .u = u * part(), .v = v * part() }));
+    // whoever is in a wall comes out of it, a metre a tick at most, and
+    // does nothing else
+    Way away = out(g, k, b.y, from, end, Way { .u = b.u, .v = b.v });
+    Bool in_wall = away.u != b.u || away.v != b.v;
+    Way by = capped(Way { .u = away.u - b.u, .v = away.v - b.v });
+    Way p0 = if (in_wall) { Way { .u = b.u + by.u, .v = b.v + by.v } } else { away };
+    Way p1 = if (in_wall) { p0 } else { slid(g, k, b.y, from, end, p0, asked, asked, 4) };
+    Room m1 = room(g, k, b.y, from, end, p1, Room { .floor = rise(g, p1.u, p1.v).y, .roof = fl(100000.0) });
+    // it does not go where it cannot stand: no room under a roof, or up on
+    // something that leaves it in a wall
+    Float(32) on = if (b.stands) { m1.floor } else { max(b.y, m1.floor) };
+    Bool fits = m1.floor + k.tall <= m1.roof && clear(g, k, on, from, end, p1);
+    Way p = if (fits) { p1 } else { p0 };
+    Room m = if (fits) { m1 } else { room(g, k, b.y, from, end, p0, Room { .floor = rise(g, p0.u, p0.v).y, .roof = fl(100000.0) }) };
+    // down a step or a slope it stays on its feet
+    if (b.stands && b.rise <= none() && b.y - m.floor <= k.step) { return Body { .u = p.u, .y = m.floor, .v = p.v, .rise = none(), .stands = true }; }
+    Float(32) fall = max(b.rise - gravity() * part(), fl(-55.0));
+    Float(32) y = b.y + fall * part();
+    if (y <= m.floor) { return Body { .u = p.u, .y = m.floor, .v = p.v, .rise = none(), .stands = true }; }
+    if (y + k.tall > m.roof && fall > none()) { return Body { .u = p.u, .y = max(m.roof - k.tall, m.floor), .v = p.v, .rise = none(), .stands = false }; }
+    return Body { .u = p.u, .y = y, .v = p.v, .rise = fall, .stands = false };
+}
+
+/// How high something stands at a point, dropped from `y`.
+pub Float(32) floor_at(Ground g, Build k, Float(32) u, Float(32) y, Float(32) v) {
+    Int q = square_of(u, v);
+    return room(g, k, y, (Int)g.start[q], (Int)g.start[q + 1], Way { .u = u, .v = v }, Room { .floor = rise(g, u, v).y, .roof = fl(100000.0) }).floor;
+}

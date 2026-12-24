@@ -1,0 +1,22 @@
+// Whole numbers as little-endian bytes, for every file Phenom writes.
+
+/// b with the low n bytes of v after it, lowest first.
+pub ListBuf(UInt(8)) put(ListBuf(UInt(8)) b, Int v, Int n) {
+    if (n <= 0) { return b; }
+    return put(b.push((UInt(8))(v & 255)), v >> 8, n - 1);
+}
+
+/// The n bytes at `at`, which must be there, as a number from 0 up (n < 8)
+/// or as the Int they are (n = 8).
+pub Int number(List(UInt(8)) b, Int at, Int n) { return if (n <= 0) { 0 } else { (number(b, at + 1, n - 1) << 8) | (Int)b[at] }; }
+
+/// A number read from n bytes (n < 8), as one with a sign.
+pub Int signed(Int v, Int n) { return if (v >= (1 << (n * 8 - 1))) { v - (1 << (n * 8)) } else { v }; }
+
+test "numbers read back" {
+    ListBuf(UInt(8)) none = ListBuf();
+    List(UInt(8)) b = put(put(put(none, -2, 4), 513, 2), -9223372036854775807, 8).finish();
+    expect(signed(number(b, 0, 4), 4)).toEqual(-2);
+    expect(number(b, 4, 2)).toEqual(513);
+    expect(number(b, 6, 8)).toEqual(-9223372036854775807);
+}

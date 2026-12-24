@@ -1,0 +1,171 @@
+// The world of `ride` as a save and back (DESIGN.md §18). The ground is not
+// in it, only which cells were in and the name of the pack they came from.
+// What is read is checked until every promise the schedule relies on holds.
+import "../../engine/num.resid";
+import "../../engine/ids.resid";
+import "../../engine/place.resid";
+import "../../engine/ground.resid";
+import "../../engine/save.resid";
+import "world.resid";
+
+/// A world without its ground: what a save holds. `cells`: those that were
+/// in, in their order.
+type Kept = { World world; List(Int(32)) cells; List(Int) pack; };
+
+List(Int) named(List(UInt(8)) h, Int i, List(Int) out) { return if (i >= h.len()) { out } else { named(h, i + 1, out.concat([(Int)h[i]])) }; }
+List(Int(32)) numbers(Land l, Int i, List(Int(32)) out) { return if (i >= l.cells.len()) { out } else { numbers(l, i + 1, out.concat([(Int(32))l.cells[i].cell])) }; }
+
+/// What to keep of a world from the pack of this name.
+pub Kept kept(World w, List(UInt(8)) pack) {
+    return Kept { .world = World { .seed = w.seed, .tick = w.tick, .struck = w.struck, .rider = w.rider, .land = land_none(Region { .west = w.land.of.west, .south = w.land.of.south, .wide = 1, .deep = 1 }), .full = w.full, .herd = w.herd, .herd_slots = w.herd_slots, .past = w.past },
+        .cells = numbers(w.land, 0, []), .pack = named(pack, 0, []) };
+}
+
+Int parts() { return 34; }
+
+/// A save's body.
+pub List(UInt(8)) kept_bytes(Kept k) {
+    World w = k.world;
+    One r = w.rider;
+    Herd h = w.herd;
+    Past p = w.past;
+    ListBuf(UInt(8)) a = save_int(save_int(save_int(save_ints(save_int(save_start(parts()), "ride", 1), "pack", k.pack), "seed", w.seed), "tick", w.tick), "struck", w.struck);
+    ListBuf(UInt(8)) b = save_int(save_floats(save_int(a, "rider sector", (Int)r.at.sector), "rider", [r.at.x, r.y, r.at.z, r.rise]), "rider stands", if (r.stands) { 1 } else { 0 });
+    ListBuf(UInt(8)) c = save_small(save_small(b, "cells", k.cells), "full", w.full);
+    ListBuf(UInt(8)) d = save_small(save_small(save_ints(c, "beasts", h.id), "beast cell", h.cell), "beast nr", h.nr);
+    ListBuf(UInt(8)) e = save_floats(save_floats(save_floats(save_small(d, "beast sector", h.at.sector), "beast x", h.at.x), "beast y", h.at.y), "beast z", h.at.z);
+    ListBuf(UInt(8)) f = save_small(save_small(save_small(save_floats(e, "beast rise", h.at.rise), "beast stands", h.at.stands), "beast health", h.health), "beast fear", h.fear);
+    ListBuf(UInt(8)) g = save_int(save_small(save_small(f, "slot row", w.herd_slots.row), "slot gen", w.herd_slots.gen), "slot low", w.herd_slots.low);
+    ListBuf(UInt(8)) i = save_small(save_small(save_small(g, "past cell", p.cell), "past nr", p.nr), "past sector", p.sector);
+    ListBuf(UInt(8)) j = save_floats(save_floats(save_floats(i, "past x", p.x), "past y", p.y), "past z", p.z);
+    return save_int(save_small(save_small(j, "past health", p.health), "past tick", p.tick), "end", 0).finish();
+}
+
+Int rows_most() { return 1000000; }
+
+/// The world in this body, checked, for the pack of this name and region. Its
+/// ground has still to be read: `cells` says which.
+pub Result(Kept, Str) kept_read(List(UInt(8)) body, List(UInt(8)) pack, Region of) {
+    Int cells = region_cells(of);
+    Int big = 9223372036854775807;
+    GotInt v = load_int(load_start(body, parts()), "ride", 1, 1);
+    GotInts name = load_ints(v.r, "pack", 32, 32);
+    GotInt seed = load_int(name.r, "seed", 0 - big - 1, big);
+    GotInt tick = load_int(seed.r, "tick", 0, 2000000000);
+    GotInt struck = load_int(tick.r, "struck", 0, 2000000000);
+    GotInt rs = load_int(struck.r, "rider sector", 0, 16777215);
+    GotFloats rp = load_floats(rs.r, "rider", 4, 4, 100000.0);
+    GotInt rt = load_int(rp.r, "rider stands", 0, 1);
+    GotSmall in = load_small(rt.r, "cells", -1, 4096, 0, cells - 1);
+    GotSmall full = load_small(in.r, "full", -1, 4096, 0, cells - 1);
+    GotInts id = load_ints(full.r, "beasts", -1, rows_most());
+    Int n = id.v.len();
+    GotSmall bc = load_small(id.r, "beast cell", n, n, 0, cells - 1);
+    GotSmall bn = load_small(bc.r, "beast nr", n, n, 0, 4095);
+    GotSmall bs = load_small(bn.r, "beast sector", n, n, 0, 16777215);
+    GotFloats bx = load_floats(bs.r, "beast x", n, n, 528.0);
+    GotFloats by = load_floats(bx.r, "beast y", n, n, 100000.0);
+    GotFloats bz = load_floats(by.r, "beast z", n, n, 528.0);
+    GotFloats bv = load_floats(bz.r, "beast rise", n, n, 100.0);
+    GotSmall bt = load_small(bv.r, "beast stands", n, n, 0, 1);
+    GotSmall bh = load_small(bt.r, "beast health", n, n, 1, 100);
+    GotSmall bf = load_small(bh.r, "beast fear", n, n, 0, 120);
+    GotSmall sr = load_small(bf.r, "slot row", -1, rows_most() * 2, -1, n - 1);
+    GotSmall sg = load_small(sr.r, "slot gen", sr.v.len(), sr.v.len(), 1, 16777215);
+    GotInt sl = load_int(sg.r, "slot low", 0, sr.v.len());
+    GotSmall pc = load_small(sl.r, "past cell", -1, rows_most(), 0, cells - 1);
+    Int m = pc.v.len();
+    GotSmall pn = load_small(pc.r, "past nr", m, m, 0, 4095);
+    GotSmall ps = load_small(pn.r, "past sector", m, m, 0, 16777215);
+    GotFloats px = load_floats(ps.r, "past x", m, m, 528.0);
+    GotFloats py = load_floats(px.r, "past y", m, m, 100000.0);
+    GotFloats pz = load_floats(py.r, "past z", m, m, 528.0);
+    GotSmall ph = load_small(pz.r, "past health", m, m, 0, 100);
+    GotSmall pt = load_small(ph.r, "past tick", m, m, 0, tick.v);
+    GotInt end = load_int(pt.r, "end", 0, 0);
+    Str why = load_end(end.r);
+    if (why != "") { return Err(why); }
+    // its lists are of the lengths they should be from here on
+    if (f"{name.v}" != f"{named(pack, 0, [])}") { return Err("it was saved in another world than this pack's"); }
+    World w = World { .seed = seed.v, .tick = tick.v, .struck = struck.v,
+        .rider = One { .at = Place { .sector = (Int(32))rs.v, .x = rp.v[0], .z = rp.v[2] }, .y = rp.v[1], .rise = rp.v[3], .stands = rt.v == 1 },
+        .land = land_none(of), .full = full.v,
+        .herd = Herd { .id = id.v, .cell = bc.v, .nr = bn.v, .at = Bodies { .sector = bs.v, .x = bx.v, .y = by.v, .z = bz.v, .rise = bv.v, .stands = bt.v }, .health = bh.v, .fear = bf.v },
+        .herd_slots = Slots { .table = 1, .row = sr.v, .gen = sg.v, .low = sl.v },
+        .past = Past { .cell = pc.v, .nr = pn.v, .sector = ps.v, .x = px.v, .y = py.v, .z = pz.v, .health = ph.v, .tick = pt.v } };
+    Str wrong = first_wrong([rider_wrong(w), cells_wrong(w, in.v), slots_wrong(w), herd_wrong(w, in.v), past_wrong(w, 0)], 0);
+    return if (wrong != "") { Err(wrong) } else { Ok(Kept { .world = w, .cells = in.v, .pack = name.v }) };
+}
+
+Str first_wrong(List(Str) s, Int i) { return if (i >= s.len()) { "" } else { if (s[i] != "") { s[i] } else { first_wrong(s, i + 1) } }; }
+
+Str rider_wrong(World w) {
+    One r = w.rider;
+    Bool near = r.at.x >= fl(-528.0) && r.at.x <= fl(528.0) && r.at.z >= fl(-528.0) && r.at.z <= fl(528.0) && r.rise >= fl(-100.0) && r.rise <= fl(100.0);
+    return if (!near || rider_cell(w) < 0) { "the rider is outside the world" } else { "" };
+}
+
+Int twice(List(Int(32)) c, Int i, Set(Int) seen) { return if (i >= c.len()) { -1 } else { if (seen.contains((Int)c[i])) { i } else { twice(c, i + 1, seen.insert((Int)c[i])) } }; }
+Set(Int) set_of(List(Int(32)) c, Int i, Set(Int) s) { return if (i >= c.len()) { s } else { set_of(c, i + 1, s.insert((Int)c[i])) }; }
+Bool all_in(List(Int(32)) c, Set(Int) s, Int i) { return if (i >= c.len()) { true } else { if (!s.contains((Int)c[i])) { false } else { all_in(c, s, i + 1) } }; }
+Bool all_there(World w, List(Int) want, Set(Int) s, Int i) { return if (i >= want.len()) { true } else { if (!s.contains(want[i])) { false } else { all_there(w, want, s, i + 1) } }; }
+Int furthest(World w, List(Int(32)) c, Int here, Int i, Int m) { return if (i >= c.len()) { m } else { furthest(w, c, here, i + 1, max(m, apart(w.land.of, (Int)c[i], here))) }; }
+
+Str cells_wrong(World w, List(Int(32)) cells) {
+    if (rider_cell(w) < 0) { return ""; }
+    Set(Int) none = {};
+    if (twice(cells, 0, none) >= 0 || twice(w.full, 0, none) >= 0) { return "a cell is in twice"; }
+    if (!all_in(w.full, set_of(cells, 0, none), 0)) { return "things are in without their ground"; }
+    if (furthest(w, cells, rider_cell(w), 0, 0) > far_ground() + 2 || furthest(w, w.full, rider_cell(w), 0, 0) > far_things() + 2) { return "a cell is in that is far away"; }
+    return "";
+}
+
+// Each beast has a slot that leads to it, and each slot with a row leads to
+// its beast.
+Str slots_wrong(World w) { return if (!rows_named(w, 0) || !slots_lead(w, 0) || !low_taken(w.herd_slots, 0)) { "ids lead astray" } else { "" }; }
+Bool rows_named(World w, Int i) { return if (i >= w.herd.id.len()) { true } else { if (row_of(w.herd_slots, w.herd.id[i]) != i) { false } else { rows_named(w, i + 1) } }; }
+Bool slots_lead(World w, Int i) {
+    if (i >= w.herd_slots.row.len()) { return true; }
+    Int r = (Int)w.herd_slots.row[i];
+    return if (r >= 0 && (w.herd.id[r] & 16777215) != i) { false } else { slots_lead(w, i + 1) };
+}
+// Below `low` nothing is free, or a new entity would get another slot than
+// it would have without the save.
+Bool low_taken(Slots s, Int i) { return if (i >= s.low) { true } else { if (s.row[i] < (Int(32))0 && (Int)s.gen[i] < 16777215) { false } else { low_taken(s, i + 1) } }; }
+
+// A beast's ground is in, its cell's things are, and it is no further from
+// there than one that fled can be.
+Str herd_wrong(World w, List(Int(32)) cells) {
+    Set(Int) none = {};
+    return herd_at(w, set_of(cells, 0, none), set_of(w.full, 0, none), 0, none);
+}
+Str herd_at(World w, Set(Int) cells, Set(Int) full, Int i, Set(Int) seen) {
+    if (i >= w.herd.id.len()) { return ""; }
+    Int home = (Int)w.herd.cell[i];
+    Int c = cell_of(w.land.of, w.herd.at.sector[i], w.herd.at.x[i], w.herd.at.z[i]);
+    if (c < 0 || !cells.contains(c) || !full.contains(home) || apart(w.land.of, c, home) > 1) { return f"beast {i} is where it cannot be"; }
+    Int key = home * 4096 + (Int)w.herd.nr[i];
+    if (seen.contains(key)) { return f"beast {i} is there twice"; }
+    return herd_at(w, cells, full, i + 1, seen.insert(key));
+}
+Str past_wrong(World w, Int i) {
+    if (i >= w.past.cell.len()) { return ""; }
+    if (cell_of(w.land.of, w.past.sector[i], w.past.x[i], w.past.z[i]) < 0) { return f"what was left in row {i} lies outside the world"; }
+    return past_wrong(w, i + 1);
+}
+
+/// The world with its ground, which must be `cells` in their order; "" or
+/// what does not fit.
+type Whole = { World world; Str why; };
+pub Whole whole(Kept k, List(Ground) ground) {
+    World w = k.world;
+    Land l = all_in_land(w.land, ground, 0);
+    Str why = things_wrong(w.herd, l, 0);
+    return Whole { .world = World { .seed = w.seed, .tick = w.tick, .struck = w.struck, .rider = w.rider, .land = l, .full = w.full, .herd = w.herd, .herd_slots = w.herd_slots, .past = w.past }, .why = why };
+}
+Land all_in_land(Land l, List(Ground) g, Int i) { return if (i >= g.len()) { l } else { all_in_land(land_add(l, g[i]), g, i + 1) }; }
+Str things_wrong(Herd h, Land l, Int i) {
+    if (i >= h.id.len()) { return ""; }
+    if ((Int)h.nr[i] >= l.cells[(Int)l.row[(Int)h.cell[i]]].things.kind.len()) { return f"beast {i} is no thing of its cell"; }
+    return things_wrong(h, l, i + 1);
+}
