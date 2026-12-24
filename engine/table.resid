@@ -15,9 +15,6 @@ behavior Table(T, N) {
     T table_add(T t, Int id, N new);       // one more row at the end
 }
 
-/// A table and the slots that lead into it.
-type Kept(T) = { T rows; Slots slots; };
-
 /// A table after the structure step, and the ids its new entities got.
 type Changed(T) = { T rows; Slots slots; List(Int) born; };
 

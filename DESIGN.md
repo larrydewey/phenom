@@ -584,9 +584,8 @@ at = [14.0, 0.0, -1.5]
 
 | | Missing today | Needed by |
 |---|---|---|
-| **P1**, **P2**, **N1**, **N2**, **N3** | Nothing: lists handed to regions, 4-byte columns, `par_rows`, channels and a cheap start are in Resid | |
+| **P1**, **P2**, **N1**, **N2**, **N3**, **N9** | Nothing: lists handed to regions, 4-byte columns, `par_rows`, channels, a cheap start and shortening a list where it lies are in Resid | |
 | **N4** | GPU access: the host is in; its real commands wait for a run on the P14s | Drawing (`PLAN-gpu-host.md`) |
-| **N9** | Shortening a list without copying it: the structure step copies a table's columns when it gets shorter (§25) | Large tables |
 | **N5** | Resid functions to SPIR-V | Shaders |
 | **N6** | Read-only `/dev/input` descriptors | Gamepads on Linux |
 | **N7** | A program Android can start, with window, touch and sound | Android |
@@ -677,11 +676,10 @@ replay. On a cloud machine with 4 shared cores, not the P14s:
 | Tick, pieces of 128, 4 threads | **2.0 ms** | 2.6 to 3.7 ms |
 | Grid of 10,000 (limit 0.3 ms, §7) | 0.19 ms | 0.37 ms |
 | Everyone asks who is within 2 m | 2.2 ms | 2.2 to 3.3 ms |
-| Structure step, 100 leave and 100 come | 0.09 ms | 0.26 ms |
-| The same step in a table of 100,000 | 1.5 ms | 3.3 ms |
+| Structure step, 100 leave and 100 come | 0.025 ms | 0.08 ms |
+| The same step in a table of 100,000 | 0.13 ms | 1.1 ms |
 
 §22 gives gameplay, AI, lookup and structure 3.0 ms together.
-
 
 - The world is the same, bit for bit, on 1, 2, 4 and 8 threads, for two sizes
   of piece and for plain loops, compared every 16 ticks (`tests/run.sh`). An
@@ -690,8 +688,9 @@ replay. On a cloud machine with 4 shared cores, not the P14s:
 - Importing the systems with no capability at all (rule 4) made a tick four
   times slower at first. Resid's compiler now leaves the run-time check out
   where it proves that nothing can reach it.
-- **Shortening a table copies its columns** (`table_keep`), whatever leaves. At
-  10,000 rows that is most of a structure step's cost; N9 in §21.1 is the cure.
+- **Shortening a table copies nothing.** It did at first, whatever left: 0.09
+  and 1.5 ms for the two structure steps above. Resid now shortens a list that
+  nobody else holds where it lies.
 - `tests/copies.txt` lists every place in the engine and the game where the
   compiler decides at run time whether to copy, or copies. A new line fails the
   tests.
