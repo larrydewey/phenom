@@ -1,0 +1,5 @@
+*.testbin
+*.testbin.*
+*.resid-notes.cbor
+*.resid-prov.cbor
+/build/

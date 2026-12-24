@@ -1,0 +1,83 @@
+// Beasts: they graze about where they started, flee from a rider who comes
+// close, and can be struck.
+import "../../engine/num.resid";
+import "../../engine/place.resid";
+import "../../engine/ground.resid";
+import "../../engine/walk.resid";
+import "../../engine/replay.resid";
+import "world.resid";
+
+/// A body one tick on in the land, asking to go at `east` and `north`.
+pub One step(Land l, Build k, One o, Float(32) east, Float(32) north) {
+    Ground g = l.cells[land_row(l, o.at.sector, o.at.x, o.at.z)];
+    Float(32) u = in_cell(o.at.x);
+    Float(32) v = in_cell(o.at.z);
+    Body b = walk(g, k, Body { .u = u, .y = o.y, .v = v, .rise = o.rise, .stands = o.stands }, east, north);
+    return One { .at = settle(o.at.sector, o.at.x + (b.u - u), o.at.z + (b.v - v)), .y = b.y, .rise = b.rise, .stands = b.stands };
+}
+
+/// What grazing reads.
+type Grazing = { Int seed; Int tick; Land land; Place rider; List(Int(32)) cell; List(Int(32)) nr; };
+
+/// What it changes.
+type Grazed = { Bodies at; List(Int(32)) fear; };
+
+// Which way, no faster than `most`.
+Gap toward(Gap w, Float(32) most) {
+    Float(32) far = root(w.x * w.x + w.z * w.z);
+    return if (far <= most) { w } else { Gap { .x = w.x / far * most, .z = w.z / far * most } };
+}
+
+type Will = { Gap go; Int fear; };
+Will will(Grazing g, One o, Int i, Int fear) {
+    Ground home = g.land.cells[(Int)g.land.row[(Int)g.cell[i]]];
+    Spot s = whereabouts(g.seed, home, (Int)g.nr[i], g.tick + 60);
+    Place p = cell_place(g.land.of, home.cell, s.u, s.v);
+    Gap back = gap(o.at.sector, o.at.x, o.at.z, p.sector, p.x, p.z);
+    Gap off = gap(g.rider.sector, g.rider.x, g.rider.z, o.at.sector, o.at.x, o.at.z);
+    // it never flees further than 96 m from home, so there is always ground
+    Bool strayed = back.x * back.x + back.z * back.z > fl(9216.0);
+    Int left = if (strayed) { 0 } else { if (off.x * off.x + off.z * off.z < fl(144.0)) { 120 } else { max(fear - 1, 0) } };
+    return Will { .go = if (left > 0) { flee(off) } else { toward(back, fl(1.5)) }, .fear = left };
+}
+Gap flee(Gap off) {
+    Float(32) far = root(off.x * off.x + off.z * off.z) + fl(0.001);
+    return Gap { .x = off.x / far * fl(8.0), .z = off.z / far * fl(8.0) };
+}
+
+// It stays in the land, and in its cell or the ones around it: only there is
+// ground for certain. The land's edge is a wall it cannot jump.
+One held(Region r, Int home, One o, One to) {
+    Int c = cell_of(r, to.at.sector, to.at.x, to.at.z);
+    if (c >= 0 && apart(r, c, home) <= 1) { return to; }
+    return One { .at = o.at, .y = o.y, .rise = fl(0.0), .stands = o.stands };
+}
+
+Grazed on(Grazing g, Grazed c, Int i) {
+    if (i >= c.fear.len()) { return c; }
+    One o = one_of(c.at, i);
+    Will w = will(g, o, i, (Int)c.fear[i]);
+    One to = held(g.land.of, (Int)g.cell[i], o, step(g.land, beast_build(), o, w.go.x, w.go.z));
+    return on(g, Grazed { .at = with_body(c.at, i, to), .fear = c.fear.with(i, (Int(32))w.fear) }, i + 1);
+}
+
+/// Every beast one tick on.
+pub Grazed graze(Bodies at, List(Int(32)) fear, Grazing g) { return on(g, Grazed { .at = at, .fear = fear }, 0); }
+
+/// The beasts' health after the rider's blow.
+type Hurt = { List(Int(32)) health; };
+
+type Best = { Int row; Float(32) far; };
+Best nearest(Bodies b, One r, Int i, Best n) {
+    if (i >= b.x.len()) { return n; }
+    Gap g = gap(r.at.sector, r.at.x, r.at.z, b.sector[i], b.x[i], b.z[i]);
+    Float(32) q = g.x * g.x + g.z * g.z;
+    return nearest(b, r, i + 1, if (q < n.far) { Best { .row = i, .far = q } } else { n });
+}
+
+/// The first button strikes, twice a second: the nearest within 12 m.
+pub Hurt strike(List(Int(32)) health, Bodies at, One rider, Input input, Int now) {
+    if ((input.buttons & 1) == 0 || now % 30 != 0) { return Hurt { .health = health }; }
+    Best n = nearest(at, rider, 0, Best { .row = -1, .far = fl(144.0) });
+    return Hurt { .health = if (n.row < 0) { health } else { health.with(n.row, health[n.row] - (Int(32))60) } };
+}

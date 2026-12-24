@@ -1,0 +1,91 @@
+// Cells and their things coming into the world and leaving it.
+import "../../engine/num.resid";
+import "../../engine/place.resid";
+import "../../engine/ground.resid";
+import "../../engine/walk.resid";
+import "world.resid";
+
+/// The land with these cells.
+pub Land cells_in(Land l, List(Ground) came, Int i) { return if (i >= came.len()) { l } else { cells_in(land_add(l, came[i]), came, i + 1) }; }
+
+/// The land without what is more than a cell beyond where ground is needed,
+/// so a rider going to and fro over a border loads nothing twice.
+pub Land cells_out(Land l, Int here, Int i) {
+    if (i >= l.cells.len()) { return l; }
+    if (apart(l.of, l.cells[i].cell, here) <= far_ground() + 1) { return cells_out(l, here, i + 1); }
+    return cells_out(land_drop(l, l.cells[i].cell), here, i);
+}
+
+// Things stay a cell further away than they came in at.
+Bool stays(Region r, Int cell, Int here) { return apart(r, cell, here) <= far_things() + 1; }
+
+/// The cells of `full` whose things stay.
+pub List(Int(32)) stay_full(List(Int(32)) full, Region r, Int here, Int i, List(Int(32)) out) {
+    if (i >= full.len()) { return out; }
+    return stay_full(full, r, here, i + 1, if (stays(r, (Int)full[i], here)) { out.concat([full[i]]) } else { out });
+}
+
+/// What leaves, and the change record that remembers it.
+type Left = { Past past; List(Int) gone; Int dead; };
+
+/// The dead, and every beast whose cell is too far away now.
+pub Left leave(Herd h, Region r, Int here, Int now, Int i, Left l) {
+    if (i >= h.id.len()) { return l; }
+    Bool dead = h.health[i] <= (Int(32))0;
+    if (!dead && stays(r, (Int)h.cell[i], here)) { return leave(h, r, here, now, i + 1, l); }
+    Past p = past_add(l.past, (Int)h.cell[i], (Int)h.nr[i], one_of(h.at, i), max((Int)h.health[i], 0), now);
+    return leave(h, r, here, now, i + 1, Left { .past = p, .gone = l.gone.concat([h.id[i]]), .dead = l.dead + (if (dead) { 1 } else { 0 }) });
+}
+
+/// What comes near, and what is left of the change record.
+type Near = { List(Int(32)) full; Past past; List(NewBeast) born; };
+
+/// The things of each of these cells that is not in the world yet.
+pub Near come_near(Int seed, Int now, Land l, List(Int(32)) full, Past p, List(Int) cells, Int i, List(NewBeast) born) {
+    if (i >= cells.len()) { return Near { .full = full, .past = p, .born = born }; }
+    if (full.contains((Int(32))cells[i])) { return come_near(seed, now, l, full, p, cells, i + 1, born); }
+    Ground g = l.cells[(Int)l.row[cells[i]]];
+    Woken k = wake(seed, now, l.of, g, rows_of(p, g.cell, 0, []), p, 0, []);
+    return come_near(seed, now, l, full.concat([(Int(32))g.cell]), forget(k.past, g.cell, p.cell.len() - 1), cells, i + 1, born.concat(k.born));
+}
+
+// The rows of the change record about one cell.
+List(Int) rows_of(Past p, Int cell, Int i, List(Int) out) {
+    if (i >= p.cell.len()) { return out; }
+    return rows_of(p, cell, i + 1, if ((Int)p.cell[i] == cell) { out.concat([i]) } else { out });
+}
+Int row_for(Past p, List(Int) rows, Int nr, Int i) { return if (i >= rows.len()) { -1 } else { if ((Int)p.nr[rows[i]] == nr) { rows[i] } else { row_for(p, rows, nr, i + 1) } }; }
+
+// Those about living things of a cell that is in the world again; what is
+// dead stays dead. From the last, so that a row that moves was looked at.
+Past forget(Past p, Int cell, Int i) {
+    if (i < 0) { return p; }
+    return forget(if ((Int)p.cell[i] == cell && p.health[i] > (Int(32))0) { past_drop(p, i) } else { p }, cell, i - 1);
+}
+
+type Woken = { Past past; List(NewBeast) born; };
+Woken wake(Int seed, Int now, Region r, Ground g, List(Int) rows, Past p, Int nr, List(NewBeast) born) {
+    if (nr >= g.things.kind.len()) { return Woken { .past = p, .born = born }; }
+    Int at = row_for(p, rows, nr, 0);
+    if (at >= 0 && p.health[at] <= (Int(32))0) { return wake(seed, now, r, g, rows, p, nr + 1, born); }
+    Int health = if (at < 0) { 100 } else { (Int)p.health[at] };
+    One o = if (at < 0) { grazing(seed, r, g, nr, now) } else { returned(seed, r, g, nr, now, One { .at = Place { .sector = p.sector[at], .x = p.x[at], .z = p.z[at] }, .y = p.y[at], .rise = fl(0.0), .stands = true }, now - (Int)p.tick[at]) };
+    return wake(seed, now, r, g, rows, p, nr + 1, born.concat([NewBeast { .cell = g.cell, .nr = nr, .at = o, .health = health }]));
+}
+
+One grazing(Int seed, Region r, Ground g, Int nr, Int now) {
+    Spot s = whereabouts(seed, g, nr, now);
+    return One { .at = cell_place(r, g.cell, s.u, s.v), .y = floor_at(g, beast_build(), s.u, rise(g, s.u, s.v).y, s.v), .rise = fl(0.0), .stands = true };
+}
+
+// Left somewhere a while ago, it has been on its way back for ten seconds at
+// most. Left just now, it is where it was.
+One returned(Int seed, Region r, Ground g, Int nr, Int now, One o, Int ago) {
+    if (ago <= 0) { return o; }
+    if (ago >= 600) { return grazing(seed, r, g, nr, now); }
+    One to = grazing(seed, r, g, nr, now);
+    Gap w = gap(o.at.sector, o.at.x, o.at.z, to.at.sector, to.at.x, to.at.z);
+    Float(32) t = (Float(32))ago * fl(0.0016666667);
+    Place p = settle(o.at.sector, o.at.x + w.x * t, o.at.z + w.z * t);
+    return One { .at = p, .y = o.y + (to.y - o.y) * t, .rise = fl(0.0), .stands = false };
+}

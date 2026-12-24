@@ -1,0 +1,29 @@
+// A made-up player who rides from one end of the land to the other, weaving,
+// round what stands in the way, and strikes at what is near.
+import "../../engine/num.resid";
+import "../../engine/place.resid";
+import "../../engine/ground.resid";
+import "../../engine/replay.resid";
+import "../../engine/roll.resid";
+import "world.resid";
+
+/// The land it crosses.
+type Way = { Region of; };
+
+/// The way across this land.
+pub Way way_new(Region r) { return Way { .of = r }; }
+
+/// The cell it starts in: the western end, half way up.
+pub Int way_start(Region r) { return r.deep / 2 * r.wide; }
+
+/// What it does now. Depends on nothing but the world.
+pub Input way_input(Way way, World w) {
+    Int part = w.tick / 240;
+    // a third of the time it veers, so that it gets round a house
+    Int veer = roll(w.seed, part, 0, 900) % 9 - 4;
+    Int c = rider_cell(w);
+    Int row = c / way.of.wide;
+    // back towards the middle near the land's sides
+    Int home = if (row < 2) { 60 } else { if (row > way.of.deep - 3) { -60 } else { 0 } };
+    return Input { .walk_x = 110, .walk_z = clamp(veer * 28 + home, -127, 127), .buttons = 1 + (if (roll(w.seed, w.tick / 60, 0, 901) % 8 == 0) { 2 } else { 0 }) };
+}

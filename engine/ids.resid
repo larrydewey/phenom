@@ -1,0 +1,105 @@
+// Who is who. An id names an entity for as long as the world lasts; a row is
+// only where it lies this tick (DESIGN.md §4.2). `Slots` leads from one to the
+// other.
+//
+// An id is one Int below 2^53: 5 bits of table, 24 of generation, 24 of slot.
+// A slot used again gets the next generation, so an id of something that has
+// gone leads nowhere, never to a stranger in its slot. A slot whose
+// generations are used up is never used again. No id is 0.
+
+/// A table's slots: for each the row it leads to (-1: none) and its generation.
+type Slots = {
+    Int table;
+    List(Int(32)) row;
+    List(Int(32)) gen;
+    Int low;   // no slot below this one is free
+};
+
+Int gens() { return 16777215; }
+
+/// The most entities a table can hold at once.
+pub Int slots_max() { return 16777216; }
+
+/// No slots yet, for table number `table` (0 to 31).
+pub Slots slots_none(Int table) {
+    assert(table >= 0 && table < 32, "slots_none: a table is 0 to 31");
+    return Slots { .table = table, .row = [], .gen = [], .low = 0 };
+}
+
+Int id_of(Int table, Int gen, Int slot) { return (table << 48) | (gen << 24) | slot; }
+
+/// The table an id belongs to.
+pub Int id_table(Int id) { return (id >> 48) & 31; }
+
+/// The row an id leads to, or -1 when it is gone or of another table.
+pub Int row_of(Slots s, Int id) {
+    Int slot = id & 16777215;
+    if (id <= 0 || (id >> 48) != s.table || slot >= s.row.len()) { return -1; }
+    if ((Int)s.gen[slot] != ((id >> 24) & 16777215)) { return -1; }
+    return (Int)s.row[slot];
+}
+
+/// A new id, and the slots that lead from it.
+type Named = { Slots slots; Int id; };
+
+Int free_from(List(Int(32)) row, List(Int(32)) gen, Int i) {
+    if (i >= row.len()) { return i; }
+    if (row[i] < (Int(32))0 && (Int)gen[i] < gens()) { return i; }
+    return free_from(row, gen, i + 1);
+}
+
+/// A new entity at `row`: the lowest free slot, of its next generation.
+pub Named slots_take(Slots s, Int row) {
+    Int slot = free_from(s.row, s.gen, s.low);
+    assert(slot < slots_max(), "slots_take: the table is full");
+    if (slot == s.row.len()) {
+        return Named { .slots = Slots { .table = s.table, .row = s.row.concat([(Int(32))row]), .gen = s.gen.concat([(Int(32))1]), .low = slot + 1 }, .id = id_of(s.table, 1, slot) };
+    }
+    Int g = (Int)s.gen[slot] + 1;
+    return Named { .slots = Slots { .table = s.table, .row = s.row.with(slot, (Int(32))row), .gen = s.gen.with(slot, (Int(32))g), .low = slot + 1 }, .id = id_of(s.table, g, slot) };
+}
+
+/// The entity `id` now lies at `row`. The id must be alive.
+pub Slots slots_move(Slots s, Int id, Int row) {
+    assert(row_of(s, id) >= 0, "slots_move: no such entity");
+    return Slots { .table = s.table, .row = s.row.with(id & 16777215, (Int(32))row), .gen = s.gen, .low = s.low };
+}
+
+/// The entity `id` is gone. The id must be alive.
+pub Slots slots_drop(Slots s, Int id) {
+    assert(row_of(s, id) >= 0, "slots_drop: no such entity");
+    Int slot = id & 16777215;
+    return Slots { .table = s.table, .row = s.row.with(slot, (Int(32))-1), .gen = s.gen, .low = if (slot < s.low) { slot } else { s.low } };
+}
+
+test "an id outlives its row and never leads to a stranger" {
+    Named a = slots_take(slots_none(3), 0);
+    Named b = slots_take(a.slots, 1);
+    Slots s1 = slots_drop(b.slots, a.id);
+    Slots s2 = slots_move(s1, b.id, 0);
+    expect(row_of(s2, a.id)).toEqual(-1);
+    expect(row_of(s2, b.id)).toEqual(0);
+    Named c = slots_take(s2, 1);
+    expect(c.id & 16777215).toEqual(a.id & 16777215);
+    expect(c.id == a.id).toEqual(false);
+    expect(row_of(c.slots, a.id)).toEqual(-1);
+    expect(row_of(c.slots, c.id)).toEqual(1);
+    expect(id_table(c.id)).toEqual(3);
+    expect(c.id < 9007199254740992).toEqual(true);
+}
+
+test "ids from nowhere lead nowhere" {
+    Slots s = slots_take(slots_none(1), 0).slots;
+    expect(row_of(s, 0)).toEqual(-1);
+    expect(row_of(s, -1)).toEqual(-1);
+    expect(row_of(s, 9223372036854775807)).toEqual(-1);
+    expect(row_of(s, id_of(2, 1, 0))).toEqual(-1);
+    expect(row_of(s, id_of(1, 1, 1))).toEqual(-1);
+    expect(row_of(s, id_of(1, 1, 0))).toEqual(0);
+}
+
+test "a slot whose generations are used up is left alone" {
+    Slots s = Slots { .table = 0, .row = [(Int(32))-1], .gen = [(Int(32))16777215], .low = 0 };
+    Named n = slots_take(s, 0);
+    expect(n.id & 16777215).toEqual(1);
+}

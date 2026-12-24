@@ -1,0 +1,59 @@
+// Cells and packs as bytes.
+import "../engine/num.resid";
+import "../engine/bytes.resid";
+import "../engine/ground.resid";
+import "../engine/pack.resid";
+import "sha256g.resid";
+
+List(Int) high(Int i, List(Int) out) { return if (i >= 4225) { out } else { high(i + 1, out.concat([i % 65 * 3 - 70000])) }; }
+List(UInt(8)) sample(Int cell) {
+    return cell_bytes(cell, high(0, []), [Crate { .u = 65536, .v = 65536, .hx = 2048, .hz = 512, .c = 9830, .s = -13107, .low = -70000000 / 128, .high = 0 }],
+        Things { .kind = [(Int(32))3, (Int(32))255], .u = [(Int(32))0, (Int(32))16383], .v = [(Int(32))128, (Int(32))5] });
+}
+Bool refused(List(UInt(8)) b) { return match cell_read(b, 7) { Ok(_) => false, Err(_) => true }; }
+
+test "a cell reads back as it was" {
+    Ground g = match cell_read(sample(7), 7) { Ok(g) => g, Err(e) => ground_of(0, [], boxes_none(), things_none()) };
+    expect((Int)g.high[0]).toEqual(-70000);
+    expect((Int)g.high[64]).toEqual(-69808);
+    expect((Float)g.boxes.hx[0]).toEqual(2.0);
+    expect((Float)(g.boxes.c[0] * g.boxes.c[0] + g.boxes.s[0] * g.boxes.s[0]) > 0.999999).toEqual(true);
+    expect(f"{g.things}").toEqual("Things { kind: [3, 255], u: [0, 16383], v: [128, 5] }");
+}
+
+Bool all_cut(List(UInt(8)) b, Int n) { if (n >= b.len()) { return true; } return if (refused(b[0..n])) { all_cut(b, n + 37) } else { false }; }
+// Every byte outside the heights, changed to four others: read or refused.
+Int changed(List(UInt(8)) b, Int i, Int v, Int read) {
+    if (i >= b.len()) { return read; }
+    if (i == 17) { return changed(b, 17 + 8450, 0, read); }
+    if (v >= 4) { return changed(b, i + 1, 0, read); }
+    Int one = if (refused(b.with(i, (UInt(8))([0, 127, 128, 255][v])))) { 0 } else { 1 };
+    return changed(b, i, v + 1, read + one);
+}
+test "a cut, longer or other cell is refused, and any byte may be anything" {
+    List(UInt(8)) b = sample(7);
+    expect(all_cut(b, 0)).toEqual(true);
+    expect(refused(b.concat([(UInt(8))0]))).toEqual(true);
+    expect(refused(sample(8))).toEqual(true);
+    expect(refused(b.with(4, (UInt(8))2))).toEqual(true);
+    expect(changed(b, 0, 0, 0) > 0).toEqual(true);
+}
+
+Bool other(List(UInt(8)) b) { return match pack_read(b) { Ok(_) => false, Err(_) => true }; }
+Int heads(List(UInt(8)) b, Int i, Int v, Int read) {
+    if (i >= b.len()) { return read; }
+    if (v >= 4) { return heads(b, i + 1, 0, read); }
+    return heads(b, i, v + 1, read + (if (other(b.with(i, (UInt(8))([0, 127, 128, 255][v])))) { 0 } else { 1 }));
+}
+test "a pack gives a cell only when its bytes are the ones it names" {
+    List(UInt(8)) a = sample(0);
+    List(UInt(8)) b = sample(1);
+    List(UInt(8)) head = pack_head_bytes(Region { .west = 80, .south = 90, .wide = 2, .deep = 1 }, [a.len(), b.len()], [sha256g(a), sha256g(b)]);
+    expect(pack_head(head)).toEqual(head.len());
+    expect(match pack_read(head) { Ok(p) => p.at[1] - p.at[0] == a.len() && p.at[0] == head.len(), Err(_) => false }).toEqual(true);
+    expect(match pack_read(head) { Ok(p) => match pack_cell(p, 1, b) { Ok(g) => g.cell, Err(_) => -1 }, Err(_) => -2 }).toEqual(1);
+    expect(match pack_read(head) { Ok(p) => match pack_cell(p, 1, b.with(100, (UInt(8))1)) { Ok(g) => g.cell, Err(_) => -1 }, Err(_) => -2 }).toEqual(-1);
+    expect(match pack_read(head) { Ok(p) => match pack_cell(p, 1, []) { Ok(g) => g.cell, Err(_) => -1 }, Err(_) => -2 }).toEqual(-1);
+    expect(other(head[0..head.len() - 1])).toEqual(true);
+    expect(heads(head, 0, 0, 0) > 0).toEqual(true);
+}

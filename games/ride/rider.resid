@@ -1,0 +1,23 @@
+// The rider: goes where the stick says, up to a gallop of 14 m/s, and jumps
+// with the second button.
+import "../../engine/num.resid";
+import "../../engine/place.resid";
+import "../../engine/ground.resid";
+import "../../engine/walk.resid";
+import "../../engine/replay.resid";
+import "herd.resid";
+import "world.resid";
+
+/// The rider one tick on. The edge of the land is a wall.
+pub One ride(Land l, One o, Input input) {
+    Bool jump = (input.buttons & 2) != 0 && o.stands;
+    One from = if (jump) { One { .at = o.at, .y = o.y, .rise = fl(5.0), .stands = false } } else { o };
+    Float(32) e = (Float(32))input.walk_x * fl(0.11023622);
+    Float(32) n = (Float(32))input.walk_z * fl(0.11023622);
+    Float(32) q = e * e + n * n;
+    Float(32) k = if (q > fl(196.0)) { fl(14.0) / root(q) } else { fl(1.0) };
+    One to = step(l, rider_build(), from, e * k, n * k);
+    if (cell_of(l.of, to.at.sector, to.at.x, to.at.z) >= 0) { return to; }
+    // it stays, but it falls
+    return step(l, rider_build(), from, fl(0.0), fl(0.0));
+}

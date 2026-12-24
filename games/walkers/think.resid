@@ -1,0 +1,38 @@
+// Where to: a new target when the old one is reached, else a little faster
+// towards it. The player's person goes where the stick says instead.
+import "../../engine/num.resid";
+import "../../engine/place.resid";
+import "../../engine/replay.resid";
+import "par.resid";
+import "world.resid";
+
+/// What thinking reads. `player` is the row of the player's person, or -1.
+type Thinking = { Int seed; Int tick; Int player; Input input; Where at; List(Int) id; };
+
+Mind on(Thinking t, Int lo, Mind m, Int i) {
+    if (i >= m.vx.len()) { return m; }
+    Int r = lo + i;
+    if (r == t.player) {
+        return on(t, lo, Mind { .vx = m.vx.with(i, (Float(32))t.input.walk_x * fl(0.05)), .vz = m.vz.with(i, (Float(32))t.input.walk_z * fl(0.05)), .sector = m.sector, .x = m.x, .z = m.z, .wait = m.wait.with(i, (Int(32))0) }, i + 1);
+    }
+    if (m.wait[i] > (Int(32))0) {
+        return on(t, lo, Mind { .vx = m.vx, .vz = m.vz, .sector = m.sector, .x = m.x, .z = m.z, .wait = m.wait.with(i, m.wait[i] - (Int(32))1) }, i + 1);
+    }
+    Gap g = gap(t.at.sector[r], t.at.x[r], t.at.z[r], m.sector[i], m.x[i], m.z[i]);
+    Float(32) far = root(g.x * g.x + g.z * g.z);
+    if (far < fl(2.0)) {
+        Place p = anywhere(t.seed, t.tick, t.id[r], 0);
+        return on(t, lo, Mind { .vx = m.vx.with(i, fl(0.0)), .vz = m.vz.with(i, fl(0.0)), .sector = m.sector.with(i, p.sector), .x = m.x.with(i, p.x), .z = m.z.with(i, p.z), .wait = m.wait.with(i, (Int(32))30) }, i + 1);
+    }
+    return on(t, lo, Mind { .vx = m.vx.with(i, m.vx[i] * fl(0.9) + g.x / far * fl(0.15)), .vz = m.vz.with(i, m.vz[i] * fl(0.9) + g.z / far * fl(0.15)), .sector = m.sector, .x = m.x, .z = m.z, .wait = m.wait }, i + 1);
+}
+
+Piece(Mind, Int) piece(Thinking t, Int lo, Mind m) { return Piece { .rows = on(t, lo, m, 0), .out = 0 }; }
+
+/// Everyone's mind a tick on. `size`: rows a piece, 0 for one plain loop.
+pub Mind think(Mind m, Thinking t, Int size) {
+    if (size <= 0) { return on(t, 0, m, 0); }
+    Piece(Mind, Int) closure(Thinking, Int, Mind) f = lambda(q, lo, c) { piece(q, lo, c) };
+    Swept(Mind, Int) s = par_rows(m, t, size, f);
+    return s.rows;
+}

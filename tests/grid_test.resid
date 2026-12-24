@@ -1,0 +1,58 @@
+// The grid against looking at every pair, with places on both sides of
+// sector borders and further apart than the buckets repeat.
+import "../engine/num.resid";
+import "../engine/place.resid";
+import "../engine/roll.resid";
+import "../engine/grid.resid";
+
+type Spots = { List(Int(32)) sector; List(Float(32)) x; List(Float(32)) z; };
+
+Spots spots(Int seed, Int n, Float(32) wide, Int i, ListBuf(Int(32)) s, ListBuf(Float(32)) x, ListBuf(Float(32)) z) {
+    if (i >= n) { return Spots { .sector = s.finish(), .x = x.finish(), .z = z.finish() }; }
+    Place p = settle(sector_at(2048, 2048), (roll_part(seed, 0, i, 0) - fl(0.5)) * wide + fl(512.0), (roll_part(seed, 0, i, 1) - fl(0.5)) * wide - fl(512.0));
+    return spots(seed, n, wide, i + 1, s.push(p.sector), x.push(p.x), z.push(p.z));
+}
+Spots some(Int seed, Int n, Float(32) wide) {
+    ListBuf(Int(32)) s = ListBuf(); ListBuf(Float(32)) x = ListBuf(); ListBuf(Float(32)) z = ListBuf();
+    return spots(seed, n, wide, 0, s, x, z);
+}
+
+List(Int) slow(Spots s, Int a, Float(32) r, Int i, List(Int) out) {
+    if (i >= s.x.len()) { return out; }
+    Gap d = gap(s.sector[a], s.x[a], s.z[a], s.sector[i], s.x[i], s.z[i]);
+    return slow(s, a, r, i + 1, if (d.x * d.x + d.z * d.z <= r * r) { out.concat([i]) } else { out });
+}
+
+Int wrong(Spots s, Grid g, Float(32) r, Int a, Int bad) {
+    if (a >= s.x.len()) { return bad; }
+    List(Int) q = grid_near(g, Place { .sector = s.sector[a], .x = s.x[a], .z = s.z[a] }, r, s.sector, s.x, s.z);
+    return wrong(s, g, r, a + 1, if (f"{q}" == f"{slow(s, a, r, 0, [])}") { bad } else { bad + 1 });
+}
+Int tried(Int seed, Float(32) wide, Float(32) per, Float(32) r) {
+    Spots s = some(seed, 300, wide);
+    return wrong(s, grid_of(per, s.sector, s.x, s.z), r, 0, 0);
+}
+
+test "near finds what looking at every pair finds" {
+    expect(tried(1, fl(60.0), fl(0.25), fl(2.0))).toEqual(0);
+    expect(tried(2, fl(200.0), fl(0.25), fl(4.0))).toEqual(0);
+    expect(tried(3, fl(200.0), fl(0.25), fl(17.5))).toEqual(0);
+    expect(tried(4, fl(3000.0), fl(0.25), fl(150.0))).toEqual(0);
+    expect(tried(5, fl(3000.0), fl(0.0625), fl(400.0))).toEqual(0);
+    expect(tried(6, fl(3000.0), fl(0.25), fl(1500.0))).toEqual(0);
+    expect(tried(7, fl(9.0), fl(1.0), fl(1.0))).toEqual(0);
+}
+
+test "a radius of nothing, less than nothing, or no number" {
+    Spots s = some(8, 50, fl(20.0));
+    Grid g = grid_of(fl(0.25), s.sector, s.x, s.z);
+    Place at = Place { .sector = s.sector[3], .x = s.x[3], .z = s.z[3] };
+    expect(f"{grid_near(g, at, fl(0.0), s.sector, s.x, s.z)}").toEqual("[3]");
+    expect(grid_near(g, at, fl(-1.0), s.sector, s.x, s.z).len()).toEqual(0);
+    expect(grid_near(g, at, fl(0.0) / fl(0.0), s.sector, s.x, s.z).len()).toEqual(0);
+}
+
+test "an empty grid" {
+    Grid g = grid_of(fl(0.25), [], [], []);
+    expect(grid_near(g, Place { .sector = sector_at(1, 1), .x = fl(0.0), .z = fl(0.0) }, fl(100.0), [], [], []).len()).toEqual(0);
+}

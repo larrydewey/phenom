@@ -1,0 +1,116 @@
+// The ride's world without a disk: what leaves and comes back, and saves.
+import "../games/ride/tick.resid" @requires();
+import "../engine/num.resid";
+import "../engine/place.resid";
+import "../engine/ground.resid";
+import "../engine/pack.resid";
+import "../engine/roll.resid";
+import "../engine/save.resid";
+import "../engine/replay.resid";
+import "../games/ride/world.resid";
+import "../games/ride/cells.resid";
+import "../games/ride/keep.resid";
+import "../games/ride/made.resid";
+import "../games/ride/way.resid";
+
+Region small() { return Region { .west = 16384, .south = 16384, .wide = 16, .deep = 12 }; }
+List(UInt(8)) ones(Int n, List(UInt(8)) b) { return if (n <= 0) { b } else { ones(n - 1, b.concat([(UInt(8))n])) }; }
+List(UInt(8)) name() { return ones(32, []); }
+
+Ground made(Region r, Int c) { return cell_read(made_cell(5, r, c), c) else { ground_of(c, [], boxes_none(), things_none()) }; }
+List(Ground) all_made(Region r, Int c, List(Ground) out) { return if (c >= region_cells(r)) { out } else { all_made(r, c + 1, out.concat([made(r, c)])) }; }
+List(Ground) of(List(Ground) all, List(Int) c, Int i, List(Ground) out) { return if (i >= c.len()) { out } else { of(all, c, i + 1, out.concat([all[c[i]]])) }; }
+
+World go(World w, List(Ground) all, Input input, Int n) { return if (n <= 0) { w } else { go(tick(w, input, of(all, cells_needed(w), 0, [])), all, input, n - 1) }; }
+World led(World w, List(Ground) all, Int n) { return if (n <= 0) { w } else { led(tick(w, way_input(way_new(w.land.of), w), of(all, cells_needed(w), 0, [])), all, n - 1) }; }
+Input east(Int x) { return Input { .walk_x = x, .walk_z = 0, .buttons = 0 }; }
+
+// Every thing of every cell that is in: in the herd once, or dead.
+Int herd_of(Herd h, Int cell, Int nr, Int i, Int n) { return if (i >= h.id.len()) { n } else { herd_of(h, cell, nr, i + 1, if ((Int)h.cell[i] == cell && (Int)h.nr[i] == nr) { n + 1 } else { n }) }; }
+Int past_of(Past p, Int cell, Int nr, Int i, Int n) { return if (i >= p.cell.len()) { n } else { past_of(p, cell, nr, i + 1, if ((Int)p.cell[i] == cell && (Int)p.nr[i] == nr) { n + 1 } else { n }) }; }
+Int lost(World w, Int i, Int nr, Int bad) {
+    if (i >= w.full.len()) { return bad; }
+    Ground g = w.land.cells[(Int)w.land.row[(Int)w.full[i]]];
+    if (nr >= g.things.kind.len()) { return lost(w, i + 1, 0, bad); }
+    return lost(w, i, nr + 1, if (herd_of(w.herd, g.cell, nr, 0, 0) + past_of(w.past, g.cell, nr, 0, 0) == 1) { bad } else { bad + 1 });
+}
+
+test "every beast is once in the world, near or left behind, there and back" {
+    List(Ground) all = all_made(small(), 0, []);
+    World a = led(world_new(1, small(), 96), all, 6000);
+    expect(a.past.cell.len() > 0 && a.struck > 0).toEqual(true);
+    expect(lost(a, 0, 0, 0)).toEqual(0);
+    World b = go(a, all, east(-127), 6000);
+    expect(b.struck).toEqual(a.struck);
+    expect(lost(b, 0, 0, 0)).toEqual(0);
+}
+
+test "one that left and came back at once is where it was" {
+    List(Ground) all = all_made(small(), 0, []);
+    World w = go(world_new(1, small(), 98), all, east(100), 700);
+    Herd h = w.herd;
+    Int cell = (Int)h.cell[0];
+    Past p = past_add(past_none(), cell, (Int)h.nr[0], one_of(h.at, 0), 40, w.tick);
+    Near n = come_near(w.seed, w.tick, w.land, [], p, [cell], 0, []);
+    expect(n.past.cell.len()).toEqual(0);
+    expect(f"{n.born[(Int)h.nr[0]].at}").toEqual(f"{one_of(h.at, 0)}");
+    expect(n.born[(Int)h.nr[0]].health).toEqual(40);
+    // and later it is on its way home, not further
+    Near far = come_near(w.seed, w.tick + 5000, w.land, [], p, [cell], 0, []);
+    Spot s = whereabouts(w.seed, w.land.cells[(Int)w.land.row[cell]], (Int)h.nr[0], w.tick + 5000);
+    expect(far.born[(Int)h.nr[0]].at.at.x == cell_place(w.land.of, cell, s.u, s.v).x).toEqual(true);
+}
+
+// ─── Saves ─────────────────────────────────────────────────────────────
+
+List(Int) wide(List(Int(32)) c, Int i, List(Int) out) { return if (i >= c.len()) { out } else { wide(c, i + 1, out.concat([(Int)c[i]])) }; }
+type Back = { World w; Str why; };
+Back back(List(UInt(8)) body, List(Ground) all, World other) {
+    return match kept_read(body, name(), small()) { Ok(k) => with_ground(k, all), Err(e) => Back { .w = other, .why = e } };
+}
+Back with_ground(Kept k, List(Ground) all) { Whole f = whole(k, of(all, wide(k.cells, 0, []), 0, [])); return Back { .w = f.world, .why = f.why }; }
+
+test "a world goes on from a save as if nothing had been" {
+    List(Ground) all = all_made(small(), 0, []);
+    World a = led(world_new(1, small(), 96), all, 3000);
+    Back b = back(kept_bytes(kept(a, name())), all, a);
+    expect(b.why).toEqual("");
+    expect(world_sum(b.w)).toEqual(world_sum(a));
+    expect(world_sum(led(b.w, all, 2000))).toEqual(world_sum(led(a, all, 2000)));
+}
+
+// A body with one byte, or four in a row, changed: refused, or a world that
+// goes on. Nobody's save may stop the program.
+type Tried = { Int read; Int refused; };
+Tried tries(List(UInt(8)) body, List(Ground) all, World w, Int i, Int n, Tried t) {
+    if (i >= n) { return t; }
+    Int at = roll(9, i, 0, 0) % body.len();
+    List(UInt(8)) b1 = body.with(at, (UInt(8))(roll(9, i, 1, 0) & 255));
+    List(UInt(8)) b2 = if (i % 2 == 0 || at + 4 > body.len()) { b1 } else { b1.with(at + 1, (UInt(8))(roll(9, i, 2, 0) & 255)).with(at + 2, (UInt(8))(roll(9, i, 3, 0) & 255)).with(at + 3, (UInt(8))(roll(9, i, 4, 0) & 255)) };
+    Back b = back(b2, all, w);
+    if (b.why != "") { return tries(body, all, w, i + 1, n, Tried { .read = t.read, .refused = t.refused + 1 }); }
+    World on = led(b.w, all, 40);
+    return tries(body, all, w, i + 1, n, Tried { .read = t.read + (if (on.tick > 0) { 1 } else { 0 }), .refused = t.refused });
+}
+test "a save changed anywhere is refused or goes on" {
+    List(Ground) all = all_made(small(), 0, []);
+    World a = led(world_new(1, small(), 96), all, 3000);
+    Tried t = tries(kept_bytes(kept(a, name())), all, a, 0, 1500, Tried { .read = 0, .refused = 0 });
+    println(f"{t}");
+    expect(t.read > 100 && t.refused > 100).toEqual(true);
+    // another pack, or a land of another size
+    expect(match kept_read(kept_bytes(kept(a, name())), ones(32, []).with(3, (UInt(8))9), small()) { Ok(_) => "", Err(e) => e }).toEqual("it was saved in another world than this pack's");
+}
+
+// Beasts driven at the edge of the land stay in it.
+World hunted(World w, List(Ground) all, Int n) {
+    Int k = n / 300 % 4;
+    Input i = Input { .walk_x = if (k == 0) { -127 } else { if (k == 1) { 60 } else { if (k == 2) { 0 } else { -90 } } }, .walk_z = if (k == 0) { 0 } else { if (k == 1) { -120 } else { if (k == 2) { 127 } else { -90 } } }, .buttons = 0 };
+    return if (n <= 0) { w } else { hunted(tick(w, i, of(all, cells_needed(w), 0, [])), all, n - 1) };
+}
+test "a hunt along two edges of the land" {
+    List(Ground) all = all_made(small(), 0, []);
+    World w = hunted(world_new(1, small(), 17), all, 20000);
+    expect(w.tick).toEqual(20000);
+    expect(lost(w, 0, 0, 0)).toEqual(0);
+}

@@ -1,0 +1,113 @@
+// Reading cells while the world goes on (DESIGN.md §5). One region reads and
+// checks them; the World never touches a file. Cells are asked for long
+// before they are needed, and when one is needed and not here yet, the
+// simulation waits for it. So the speed of a disk never changes what happens.
+import "chan.resid";
+import "ground.resid";
+import "pack.resid";
+
+/// A cell from the IO region, or why there is none.
+type Brought = { Int cell; Result(Ground, Str) got; };
+
+/// The simulation's end: what it asked for and what has come.
+type Stream = { Tx(Int) ask; Rx(Brought) got; List(Bool) asked; List(Ground) here; Str why; };
+
+/// Cells in the order asked for, or why one is missing.
+type Taken = { Stream stream; List(Ground) cells; Str why; };
+
+List(Bool) noes(Int n, List(Bool) b) { return if (n <= 0) { b } else { noes(n - 1, b.concat([false])) }; }
+
+/// A stream over these two ends, for a world of `cells` cells.
+pub Stream stream_new(Tx(Int) ask, Rx(Brought) got, Int cells) {
+    return Stream { .ask = ask, .got = got, .asked = noes(cells, []), .here = [], .why = "" };
+}
+
+/// Reads the cells asked for until the other end closes. `slow`: a pause of
+/// so many milliseconds before each, for tests.
+@requires(filesystem(readonly), channel, clock)
+pub Int cells_serve(Str path, Pack p, Int slow, Rx(Int) asked, Tx(Brought) out) {
+    File f = filesystem.open(path);
+    return serve(f, p, slow, asked, out, 0);
+}
+
+@requires(filesystem(readonly), channel, clock)
+Int serve(File f, Pack p, Int slow, Rx(Int) asked, Tx(Brought) out, Int n) {
+    return match recv(asked, 1000) {
+        Got(c) => if (give(out, Brought { .cell = c, .got = read(f, p, slow, c) })) { serve(f, p, slow, asked, out, n + 1) } else { n },
+        Empty => serve(f, p, slow, asked, out, n),
+        Closed => n
+    };
+}
+
+@requires(filesystem(readonly), clock)
+Result(Ground, Str) read(File f, Pack p, Int slow, Int c) {
+    if (slow > 0) { _ = clock.sleep_ns(slow * 1000000); }
+    if (c < 0 || c >= p.at.len()) { return Err("no such cell"); }
+    return pack_cell(p, c, filesystem.read_at(f, p.at[c], p.size[c]));
+}
+
+@requires(channel)
+Bool give(Tx(Brought) out, Brought b) { return match send_within(out, b, 1000) { Sent => true, Full(v) => give(out, v), Gone(_) => false }; }
+
+/// Asks for those of these cells that were not asked for yet. What does not
+/// fit the channel now is asked for the next time.
+@requires(channel)
+pub Stream stream_ask(Stream s, List(Int) cells, Int i) {
+    if (i >= cells.len()) { return s; }
+    if (s.asked[cells[i]]) { return stream_ask(s, cells, i + 1); }
+    return match send(s.ask, cells[i]) {
+        Sent => stream_ask(Stream { .ask = s.ask, .got = s.got, .asked = s.asked.with(cells[i], true), .here = s.here, .why = s.why }, cells, i + 1),
+        Full(_) => s,
+        Gone(_) => s
+    };
+}
+
+Stream with_one(Stream s, Brought b) {
+    return match (b.got) {
+        Ok(g) => Stream { .ask = s.ask, .got = s.got, .asked = s.asked, .here = s.here.concat([g]), .why = s.why },
+        Err(e) => Stream { .ask = s.ask, .got = s.got, .asked = s.asked, .here = s.here, .why = f"cell {b.cell}: {e}" }
+    };
+}
+
+Int find(List(Ground) here, Int cell, Int i) { return if (i >= here.len()) { -1 } else { if (here[i].cell == cell) { i } else { find(here, cell, i + 1) } }; }
+
+/// These cells, in this order, waiting for each that is not here yet. They
+/// can be asked for again afterwards.
+@requires(channel)
+pub Taken stream_take(Stream s0, List(Int) cells) { return take(stream_ask(s0, cells, 0), cells, 0, []); }
+
+@requires(channel)
+Taken take(Stream s, List(Int) cells, Int i, List(Ground) out) {
+    if (s.why != "") { return Taken { .stream = s, .cells = [], .why = s.why }; }
+    if (i >= cells.len()) { return Taken { .stream = s, .cells = out, .why = "" }; }
+    Int at = find(s.here, cells[i], 0);
+    if (at >= 0) {
+        Ground g = s.here[at];
+        List(Ground) rest = s.here[0..at].concat(s.here[at + 1..s.here.len()]);
+        return take(Stream { .ask = s.ask, .got = s.got, .asked = s.asked.with(cells[i], false), .here = rest, .why = "" }, cells, i + 1, out.concat([g]));
+    }
+    return match recv(s.got, 1000) {
+        Got(b) => take(with_one(s, b), cells, i, out),
+        Empty => take(stream_ask(s, cells, i), cells, i, out),
+        Closed => Taken { .stream = s, .cells = [], .why = "the region that reads cells has ended" }
+    };
+}
+
+/// Lets go of cells that came and are no longer near: `keep` says which.
+@requires(channel)
+pub Stream stream_drop(Stream s, List(Int) keep) { return dropped(s, keep, 0, []); }
+
+@requires(channel)
+Stream dropped(Stream s, List(Int) keep, Int i, List(Ground) here) {
+    if (i >= s.here.len()) { return Stream { .ask = s.ask, .got = s.got, .asked = s.asked, .here = here, .why = s.why }; }
+    Ground g = s.here[i];
+    if (keep.contains(g.cell)) { return dropped(s, keep, i + 1, here.concat([g])); }
+    return dropped(Stream { .ask = s.ask, .got = s.got, .asked = s.asked.with(g.cell, false), .here = s.here, .why = s.why }, keep, i + 1, here);
+}
+
+/// Takes in what has come, without waiting. Up to `most` cells.
+@requires(channel)
+pub Stream stream_poll(Stream s, Int most) {
+    if (most <= 0) { return s; }
+    return match poll(s.got) { Got(b) => stream_poll(with_one(s, b), most - 1), Empty => s, Closed => s };
+}

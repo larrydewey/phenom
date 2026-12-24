@@ -1,0 +1,32 @@
+// The schedule of `ride` (DESIGN.md §3.1). It is given the cells that must
+// come in on this tick and never waits or reads anything itself.
+import "../../engine/num.resid" @requires();
+import "../../engine/ids.resid" @requires();
+import "../../engine/place.resid" @requires();
+import "../../engine/ground.resid" @requires();
+import "../../engine/walk.resid" @requires();
+import "../../engine/table.resid" @requires();
+import "../../engine/replay.resid" @requires();
+import "world.resid" @requires();
+import "cells.resid" @requires();
+import "herd.resid" @requires();
+import "rider.resid" @requires();
+
+/// The world one tick on. `came`: the cells `cells_needed` named, in its
+/// order.
+pub World tick(World w, Input input, List(Ground) came) {
+    Int now = w.tick + 1;
+    Int here = rider_cell(w);
+    Land land = cells_in(cells_out(w.land, here, 0), came, 0);
+
+    One rider = ride(land, w.rider, input);
+    Grazed g = graze(w.herd.at, w.herd.fear, Grazing { .seed = w.seed, .tick = now, .land = land, .rider = rider.at, .cell = w.herd.cell, .nr = w.herd.nr });
+    Hurt h = strike(w.herd.health, g.at, rider, input, now);
+
+    // structure: the dead, then what stays behind, then what comes near
+    Herd all = Herd { .id = w.herd.id, .cell = w.herd.cell, .nr = w.herd.nr, .at = g.at, .health = h.health, .fear = g.fear };
+    Left left = leave(all, land.of, here, now, 0, Left { .past = w.past, .gone = [], .dead = 0 });
+    Near near = come_near(w.seed, now, land, stay_full(w.full, land.of, here, 0, []), left.past, cells_near(land.of, here, far_things()), 0, []);
+    Changed(Herd) c = restructure(all, w.herd_slots, left.gone, near.born);
+    return World { .seed = w.seed, .tick = now, .struck = w.struck + left.dead, .rider = rider, .land = land, .full = near.full, .herd = c.rows, .herd_slots = c.slots, .past = near.past };
+}

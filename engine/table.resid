@@ -1,0 +1,52 @@
+// Tables, and the one point in a tick where entities appear and disappear
+// (DESIGN.md §4.3). A table is a record of columns; what this module needs to
+// know of it is the behavior `Table`, which each game table gives.
+//
+// Rows keep their place for a whole tick and never beyond it. So nothing
+// stores a row from one tick to the next; ids are for that.
+import "ids.resid";
+
+/// A table T whose new entities are described by an N.
+behavior Table(T, N) {
+    Int table_rows(T t);
+    Int table_id(T t, Int row);
+    T table_copy(T t, Int from, Int to);   // row `from` written over row `to`
+    T table_keep(T t, Int n);              // only the first n rows
+    T table_add(T t, Int id, N new);       // one more row at the end
+}
+
+/// A table after the structure step, and the ids its new entities got.
+type Changed(T) = { T rows; Slots slots; List(Int) born; };
+
+// Each one gone: the last row moves into its place. What two systems both
+// asked for, or what is gone already, is passed over.
+type Holes(T) = { T rows; Slots slots; Int n; };
+@needs(Table(T, N))
+Holes(T) without(T t, Slots s, Int n, List(Int) gone, List(N) born, Int i) {
+    if (i >= gone.len()) { return Holes { .rows = t, .slots = s, .n = n }; }
+    Int row = row_of(s, gone[i]);
+    if (row < 0) { return without(t, s, n, gone, born, i + 1); }
+    Slots s1 = slots_drop(s, gone[i]);
+    if (row == n - 1) { return without(t, s1, n - 1, gone, born, i + 1); }
+    Slots s2 = slots_move(s1, table_id(t, n - 1), row);
+    return without(table_copy(t, n - 1, row), s2, n - 1, gone, born, i + 1);
+}
+
+@needs(Table(T, N))
+Changed(T) with_born(T t, Slots s, Int n, List(N) born, Int i, ListBuf(Int) ids) {
+    if (i >= born.len()) { return Changed { .rows = t, .slots = s, .born = ids.finish() }; }
+    Named got = slots_take(s, n);
+    return with_born(table_add(t, got.id, born[i]), got.slots, n + 1, born, i + 1, ids.push(got.id));
+}
+
+/// The structure step for one table: everything `gone` removed, then
+/// everything `born` added, each in the order given.
+@needs(Table(T, N))
+pub Changed(T) restructure(T t, Slots s, List(Int) gone, List(N) born) {
+    Int n = table_rows(t);
+    ListBuf(Int) ids = ListBuf();
+    if (gone.len() == 0) { return with_born(t, s, n, born, 0, ids); }
+    Holes(T) h = without(t, s, n, gone, born, 0);
+    T rows = if (h.n < n) { table_keep(h.rows, h.n) } else { h.rows };
+    return with_born(rows, h.slots, h.n, born, 0, ids);
+}

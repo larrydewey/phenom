@@ -1,0 +1,167 @@
+// The ground: the part of a cell the simulation stands on (DESIGN.md §5.1).
+// A cell is 128 m on a side. It has a height every two metres and boxes that
+// stand upright, turned any way: walls, steps, floors, roofs.
+//
+// Heights are whole numbers of 1/128 m, so two cells agree exactly along
+// their border. Inside a cell a place is `u` metres east and `v` north of its
+// south-west corner. A box is listed in every cell it comes within two metres
+// of, and in every square of eight metres likewise. So whoever is no wider
+// than a metre and goes no further than a metre in a tick finds in one square
+// all it can touch.
+import "num.resid";
+import "place.resid";
+
+/// Upright boxes. `c` and `s`: the cosine and sine of the turn; `hx`, `hz`:
+/// half the length along and across it.
+type Boxes = {
+    List(Float(32)) u; List(Float(32)) v; List(Float(32)) hx; List(Float(32)) hz;
+    List(Float(32)) c; List(Float(32)) s; List(Float(32)) low; List(Float(32)) high;
+};
+
+/// What starts in a cell: a kind, and where, in 1/128 m from its corner.
+type Things = { List(Int(32)) kind; List(Int(32)) u; List(Int(32)) v; };
+
+/// What the simulation needs of one cell: its ground and its things. Square
+/// q of 16 by 16 holds the boxes `box[start[q]]` up to `box[start[q + 1]]`.
+type Ground = { Int cell; List(Int(32)) high; Boxes boxes; List(Int(32)) start; List(Int(32)) box; Things things; };
+
+/// Heights along one side of a cell.
+pub Int posts() { return 65; }
+
+/// The width of a cell in metres.
+pub Float(32) cell_side() { return fl(128.0); }
+
+/// The cells a world is made of: `wide` by `deep` of them from its south-west
+/// corner, which is cell `west`, `south` counted from the first sector's.
+type Region = { Int west; Int south; Int wide; Int deep; };
+
+/// The ground that is loaded. `row`: for each cell where it lies in `cells`,
+/// or -1.
+type Land = { Region of; List(Int(32)) row; List(Ground) cells; };
+
+List(Int(32)) nowhere(Int n, ListBuf(Int(32)) b) { return if (n <= 0) { b.finish() } else { nowhere(n - 1, b.push((Int(32))-1)) }; }
+
+/// A world with nothing loaded.
+pub Land land_none(Region r) {
+    ListBuf(Int(32)) b = ListBuf();
+    return Land { .of = r, .row = nowhere(r.wide * r.deep, b), .cells = [] };
+}
+
+/// How many cells there are, loaded or not.
+pub Int region_cells(Region r) { return r.wide * r.deep; }
+
+/// The column of cells a place lies in, counted from the first sector's.
+pub Int cell_x(Int(32) sector, Float(32) x) { return sector_x(sector) * 8 + (Int)((x + fl(1536.0)) * fl(0.0078125)) - 8; }
+
+/// The row of cells a place lies in.
+pub Int cell_z(Int(32) sector, Float(32) z) { return sector_z(sector) * 8 + (Int)((z + fl(1536.0)) * fl(0.0078125)) - 8; }
+
+/// The cell a place lies in, or -1 outside the region.
+pub Int cell_of(Region r, Int(32) sector, Float(32) x, Float(32) z) {
+    Int cx = cell_x(sector, x) - r.west;
+    Int cz = cell_z(sector, z) - r.south;
+    return if (cx < 0 || cz < 0 || cx >= r.wide || cz >= r.deep) { -1 } else { cz * r.wide + cx };
+}
+
+/// A place given as metres in a cell.
+pub Place cell_place(Region r, Int cell, Float(32) u, Float(32) v) {
+    Int cx = r.west + cell % r.wide;
+    Int cz = r.south + cell / r.wide;
+    return Place { .sector = sector_at(cx >> 3, cz >> 3), .x = (Float(32))(cx & 7) * cell_side() - fl(512.0) + u, .z = (Float(32))(cz & 7) * cell_side() - fl(512.0) + v };
+}
+
+/// Metres east of its cell's corner (or, given a z, north of it).
+pub Float(32) in_cell(Float(32) x) { return x - ((Float(32))((Int)((x + fl(1536.0)) * fl(0.0078125))) * cell_side() - fl(1536.0)); }
+
+/// How high the ground is at a point of a cell and how it rises, in metres a
+/// metre, to the east and to the north.
+type Rise = { Float(32) y; Float(32) east; Float(32) north; };
+
+/// The bare ground, no boxes, at a point of a cell.
+pub Rise rise(Ground g, Float(32) u, Float(32) v) {
+    Int i = clamp((Int)(u * fl(0.5)), 0, posts() - 2);
+    Int j = clamp((Int)(v * fl(0.5)), 0, posts() - 2);
+    Int at = j * posts() + i;
+    Float(32) fu = u * fl(0.5) - (Float(32))i;
+    Float(32) fv = v * fl(0.5) - (Float(32))j;
+    Int(32) a = g.high[at];
+    Int(32) b = g.high[at + 1];
+    Int(32) c = g.high[at + posts()];
+    Int(32) d = g.high[at + posts() + 1];
+    // two triangles to a square, cut from its south-east to its north-west
+    Bool first = fu + fv <= fl(1.0);
+    Float(32) e = (Float(32))(if (first) { b - a } else { d - c }) * fl(0.0078125);
+    Float(32) n = (Float(32))(if (first) { c - a } else { d - b }) * fl(0.0078125);
+    Float(32) y = if (first) { (Float(32))a * fl(0.0078125) + fu * e + fv * n } else { (Float(32))d * fl(0.0078125) - (fl(1.0) - fu) * e - (fl(1.0) - fv) * n };
+    return Rise { .y = y, .east = e * fl(0.5), .north = n * fl(0.5) };
+}
+
+/// The square of eight metres a point of a cell lies in.
+pub Int square_of(Float(32) u, Float(32) v) { return clamp((Int)(v * fl(0.125)), 0, 15) * 16 + clamp((Int)(u * fl(0.125)), 0, 15); }
+
+Float(32) size(Float(32) v) { return if (v < fl(0.0)) { fl(0.0) - v } else { v }; }
+
+// Half the width of box i along east (or north), whatever its turn.
+Float(32) half_u(Boxes b, Int i) { return size(b.c[i]) * b.hx[i] + size(b.s[i]) * b.hz[i]; }
+Float(32) half_v(Boxes b, Int i) { return size(b.s[i]) * b.hx[i] + size(b.c[i]) * b.hz[i]; }
+
+// The box may be within two metres of the square of `side` metres from u, v.
+Bool near(Boxes b, Int i, Float(32) u, Float(32) v, Float(32) side) {
+    Float(32) hu = half_u(b, i) + fl(2.0);
+    Float(32) hv = half_v(b, i) + fl(2.0);
+    return b.u[i] + hu >= u && b.u[i] - hu <= u + side && b.v[i] + hv >= v && b.v[i] - hv <= v + side;
+}
+
+/// Box i comes within two metres of its cell, so the cell must list it.
+pub Bool box_here(Boxes b, Int i) { return near(b, i, fl(0.0), fl(0.0), cell_side()); }
+
+type Listed = { List(Int(32)) start; List(Int(32)) box; };
+Listed listed(Boxes b, Int q, Int i, Int n, ListBuf(Int(32)) start, ListBuf(Int(32)) box) {
+    if (q >= 256) { return Listed { .start = start.finish(), .box = box.finish() }; }
+    if (i >= b.u.len()) { return listed(b, q + 1, 0, n, start.push((Int(32))n), box); }
+    Bool hit = near(b, i, (Float(32))(q % 16) * fl(8.0), (Float(32))(q / 16) * fl(8.0), fl(8.0));
+    return listed(b, q, i + 1, if (hit) { n + 1 } else { n }, start, if (hit) { box.push((Int(32))i) } else { box });
+}
+
+/// No things.
+pub Things things_none() { return Things { .kind = [], .u = [], .v = [] }; }
+
+/// A cell from its heights (65 rows of 65, from the south-west), its boxes
+/// and its things.
+pub Ground ground_of(Int cell, List(Int(32)) high, Boxes boxes, Things things) {
+    assert(high.len() == posts() * posts(), "ground_of: a cell has 65 by 65 heights");
+    ListBuf(Int(32)) none = ListBuf();
+    ListBuf(Int(32)) none1 = ListBuf();
+    Listed l = listed(boxes, 0, 0, 0, none.push((Int(32))0), none1);
+    return Ground { .cell = cell, .high = high, .boxes = boxes, .start = l.start, .box = l.box, .things = things };
+}
+
+/// No boxes.
+pub Boxes boxes_none() { return Boxes { .u = [], .v = [], .hx = [], .hz = [], .c = [], .s = [], .low = [], .high = [] }; }
+
+/// The land with one more cell, which was not loaded.
+pub Land land_add(Land l, Ground g) {
+    assert(l.row[g.cell] < (Int(32))0, "land_add: the cell is loaded");
+    return Land { .of = l.of, .row = l.row.with(g.cell, (Int(32))l.cells.len()), .cells = l.cells.concat([g]) };
+}
+
+/// The land without one of its cells, which was loaded.
+pub Land land_drop(Land l, Int cell) {
+    Int at = (Int)l.row[cell];
+    assert(at >= 0, "land_drop: the cell is not loaded");
+    Int last = l.cells.len() - 1;
+    Ground g = l.cells[last];
+    List(Int(32)) row = l.row.with(cell, (Int(32))-1);
+    if (at == last) { return Land { .of = l.of, .row = row, .cells = l.cells[0..last] }; }
+    return Land { .of = l.of, .row = row.with(g.cell, (Int(32))at), .cells = l.cells.with(at, g)[0..last] };
+}
+
+/// Where a place's ground lies in `cells`. A place whose ground is not loaded
+/// stops the program: the world must never run without it.
+pub Int land_row(Land l, Int(32) sector, Float(32) x, Float(32) z) {
+    Int c = cell_of(l.of, sector, x, z);
+    assert(c >= 0, "a place outside the world");
+    Int at = (Int)l.row[c];
+    assert(at >= 0, "a place whose ground is not loaded");
+    return at;
+}

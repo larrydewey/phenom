@@ -1,0 +1,30 @@
+// make FILE WIDE DEEP SEED: a made-up land as a pack.
+import "../../engine/ground.resid";
+import "../../engine/pack.resid";
+import "made.resid";
+import "sha256g.resid";
+
+type Written = { Bool ok; List(Int) size; List(List(UInt(8))) hash; };
+@requires(filesystem)
+Written write_cells(File f, Int seed, Region r, Int c, Written w) {
+    if (c >= region_cells(r) || !w.ok) { return w; }
+    List(UInt(8)) b = made_cell(seed, r, c);
+    return write_cells(f, seed, r, c + 1, Written { .ok = filesystem.write_handle(f, b), .size = w.size.concat([b.len()]), .hash = w.hash.concat([sha256g(b)]) });
+}
+
+@requires(args)
+Int arg(Int i) { Str s = args.get(i); return if (str_is_int(s)) { str_parse_int(s) } else { 0 }; }
+
+@requires(args, filesystem)
+Int main() {
+    Region r = Region { .west = 2048 * 8, .south = 2048 * 8, .wide = arg(2), .deep = arg(3) };
+    if (r.wide < 1 || r.deep < 1 || r.wide > region_most() || r.deep > region_most()) { println("make FILE WIDE DEEP SEED: cells of 128 m, 1 to 1024 each way"); return 2; }
+    File f = filesystem.create(args.get(1));
+    // room for the head, which is written last
+    Bool room = filesystem.write_handle(f, zeros(21 + region_cells(r) * 36, []));
+    Written w = write_cells(f, arg(4), r, 0, Written { .ok = room, .size = [], .hash = [] });
+    Bool ok = w.ok && filesystem.close(f) && filesystem.write_at(args.get(1), 0, pack_head_bytes(r, w.size, w.hash)) && filesystem.sync(args.get(1));
+    println(if (ok) { f"{region_cells(r)} cells" } else { "the pack cannot be written" });
+    return if (ok) { 0 } else { 1 };
+}
+List(UInt(8)) zeros(Int n, List(UInt(8)) b) { return if (n <= 0) { b } else { zeros(n - 1, b.concat([(UInt(8))0])) }; }

@@ -1,0 +1,144 @@
+// ride go PACK TICKS SLOW                    ride across, say what a tick cost
+// ride live PACK TICKS SLOW                  the same at 60 ticks a second
+// ride save PACK TICKS SLOW DIR AT           the same, and save at tick AT
+// ride on PACK FILE TICKS SLOW               go on from a save, to tick TICKS
+//
+// SLOW: a pause of so many milliseconds before each cell is read. It must
+// change nothing but the time.
+import "tick.resid" @requires();
+import "world.resid";
+import "keep.resid";
+import "way.resid";
+import "../../engine/ground.resid";
+import "../../engine/pack.resid";
+import "../../engine/stream.resid";
+import "../../engine/save.resid";
+import "../../engine/replay.resid";
+import "chan.resid";
+
+/// Where to save, and when; at -1 never.
+type Saving = { Tx(Kept) to; Int at; };
+
+/// `due`: when the next tick is, for 60 ticks a second; -1 for as fast as it
+/// goes. Time lost waiting is not made up for.
+type Pace = { Int due; };
+
+/// Waits for the next tick and says when the one after is.
+@requires(clock)
+Pace paced(Pace p) {
+    if (p.due < 0) { return p; }
+    Int now = clock.monotonic_ns();
+    if (now < p.due) { clock.sleep_ns(p.due - now); }
+    return Pace { .due = max(now, p.due) + 16666667 };
+}
+
+/// A run so far. `wait`: the longest a tick waited for its cells, in ns, but
+/// for the first, which waits for all of them; `held`: the ns the tick that
+/// saved spent on it.
+type Run = { World w; Stream s; List(Int) ns; Int wait; Int held; Str why; };
+
+@requires(channel, clock)
+Run run(Run r, Way way, Int end, List(UInt(8)) pack, Saving save, Pace pace) {
+    if (r.w.tick >= end || r.why != "") { return r; }
+    Pace next = paced(pace);
+    Int a = clock.monotonic_ns();
+    Stream s1 = stream_poll(stream_ask(stream_ask(r.s, cells_needed(r.w), 0), cells_wanted(r.w), 0), 16);
+    Taken t = stream_take(if (r.w.tick % 256 == 0) { stream_drop(s1, cells_wanted(r.w)) } else { s1 }, cells_needed(r.w));
+    if (t.why != "") { return Run { .w = r.w, .s = t.stream, .ns = r.ns, .wait = r.wait, .held = r.held, .why = t.why }; }
+    Int b = clock.monotonic_ns();
+    World w = tick(r.w, way_input(way, r.w), t.cells);
+    Int c = clock.monotonic_ns();
+    if (w.tick != save.at) { return run(Run { .w = w, .s = t.stream, .ns = r.ns.concat([c - b]), .wait = longest(r, b - a), .held = r.held, .why = "" }, way, end, pack, save, next); }
+    Bool sent = match send(save.to, kept(w, pack)) { Sent => true, Full(_) => false, Gone(_) => false };
+    Int d = clock.monotonic_ns();
+    return run(Run { .w = w, .s = t.stream, .ns = r.ns.concat([c - b]), .wait = longest(r, b - a), .held = d - c, .why = if (sent) { "" } else { "nobody writes the save" } }, way, end, pack, save, next);
+}
+
+Int longest(Run r, Int ns) { return if (r.ns.len() > 0 && ns > r.wait) { ns } else { r.wait }; }
+
+/// Writes what it is given until the other end closes. "" or what failed.
+@requires(channel, filesystem)
+Str saver(Rx(Kept) from, Str dir, Str why) {
+    return match recv(from, 1000) {
+        Got(k) => saver(from, dir, both(why, save_write(dir, dir + "/ride.save", save_file(kept_bytes(k))))),
+        Empty => saver(from, dir, why),
+        Closed => why
+    };
+}
+Str both(Str a, Str b) { return if (a != "") { a } else { b }; }
+
+Str us(Int ns) { return f"{ns / 1000} us"; }
+
+Int told(Run r) {
+    if (r.why != "") { println(r.why); return 1; }
+    println(f"tick {r.w.tick}: rider in cell {rider_cell(r.w)}, {r.w.land.cells.len()} cells, {r.w.herd.id.len()} beasts, {r.w.past.cell.len()} left behind, {r.w.struck} struck, sum {world_sum(r.w)}");
+    List(Int) s = sort(r.ns);
+    if (s.len() > 0) { eprintln(f"tick: middle {us(s[s.len() / 2])}, one in a hundred {us(s[s.len() * 99 / 100])}, most {us(s[s.len() - 1])}; the longest wait for cells {us(r.wait)}; the save held a tick up {us(r.held)}"); }
+    return 0;
+}
+
+@requires(args)
+Int arg(Int i) { Str s = args.get(i); return if (str_is_int(s)) { str_parse_int(s) } else { 0 }; }
+
+@requires(filesystem(readonly))
+Result(Pack, Str) pack_open(Str path) {
+    List(UInt(8)) first = filesystem.read_range_u8(path, 0, 21);
+    Int n = pack_head(first);
+    return if (n < 0) { Err("not a pack of cells") } else { pack_read(filesystem.read_range_u8(path, 0, n)) };
+}
+
+/// The world to start from: a new one, or a save's before its ground.
+type Start = { World world; List(Int) cells; Kept kept; Bool saved; };
+
+@requires(args, filesystem, channel, clock)
+Int ride_from(Str path, Pack p, Start st, Int end, Int slow, Str dir, Int save_at, Bool live) {
+    Ends(Int) asks = chan(1024);
+    Ends(Brought) gots = chan(64);
+    Tx(Int) ask = asks.tx;
+    Rx(Int) asked = asks.rx;
+    Tx(Brought) bring = gots.tx;
+    Rx(Brought) got = gots.rx;
+    Ends(Kept) saves = chan(4);
+    Tx(Kept) keep = saves.tx;
+    Rx(Kept) kept_ones = saves.rx;
+    Result(Int, RegionError) reads = spawn (filesystem(readonly), channel, clock) { return cells_serve(path, p, slow, asked, bring); };
+    Result(Str, RegionError) writes = spawn (filesystem, channel) { return saver(kept_ones, dir, ""); };
+    Taken t = stream_take(stream_new(ask, got, region_cells(p.of)), st.cells);
+    Whole full = if (st.saved && t.why == "") { whole(st.kept, t.cells) } else { Whole { .world = st.world, .why = t.why } };
+    Run r = run(Run { .w = full.world, .s = t.stream, .ns = [], .wait = 0, .held = 0, .why = full.why }, way_new(p.of), end, p.name, Saving { .to = keep, .at = save_at }, Pace { .due = if (live) { clock.monotonic_ns() } else { -1 } });
+    Int code = told(r);
+    _ = close(ask);
+    _ = close_rx(got);
+    _ = close(keep);
+    Str saved = match (writes) { Ok(s) => s, Err(e) => "the region that saves failed" };
+    Int read = match (reads) { Ok(n) => n, Err(e) => -1 };
+    if (saved != "") { println(saved); return 1; }
+    eprintln(f"{read} cells read");
+    return code;
+}
+
+Start anew(Pack p, Int seed) { World w = world_new(seed, p.of, way_start(p.of)); return Start { .world = w, .cells = [], .kept = kept(w, p.name), .saved = false }; }
+List(Int) wide(List(Int(32)) c, Int i, List(Int) out) { return if (i >= c.len()) { out } else { wide(c, i + 1, out.concat([(Int)c[i]])) }; }
+
+@requires(args, filesystem, channel, clock)
+Int go_on(Str path, Pack p) {
+    return match load_file(filesystem.read_bytes_u8(args.get(3))) {
+        Ok(b) => match kept_read(b, p.name, p.of) {
+            Ok(k) => ride_from(path, p, Start { .world = k.world, .cells = wide(k.cells, 0, []), .kept = k, .saved = true }, arg(4), arg(5), "", -1, false),
+            Err(e) => refuse(e)
+        },
+        Err(e) => refuse(e)
+    };
+}
+Int refuse(Str why) { println("this save cannot be used: " + why); return 2; }
+
+@requires(args, filesystem, channel, clock)
+Int main() {
+    Str how = args.get(1);
+    Str path = args.get(2);
+    if (how != "go" && how != "live" && how != "save" && how != "on") { println("ride go PACK TICKS SLOW | live PACK TICKS SLOW | save PACK TICKS SLOW DIR AT | on PACK FILE TICKS SLOW"); return 2; }
+    return match pack_open(path) {
+        Ok(p) => if (how == "on") { go_on(path, p) } else { ride_from(path, p, anew(p, 1), arg(3), arg(4), args.get(5), if (how == "save") { arg(6) } else { -1 }, how == "live") },
+        Err(e) => refuse(e)
+    };
+}
