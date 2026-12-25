@@ -1,0 +1,8 @@
+// A picture as every decoder gives it.
+
+/// `ways` values of 0 to 255 for each point (1 grey, 2 grey and cover, 3 red
+/// green blue, 4 those and cover), row after row from the top.
+pub type Image = { Int wide; Int high; Int ways; List(UInt(8)) px; };
+
+/// The most points along a side.
+pub Int image_most() { return 16384; }

@@ -328,7 +328,8 @@ same tick.
 file, so none of these decoders ship in it.
 
 - **Reads:** glTF 2.0 and GLB with the nine extensions Veilmark uses, PNG,
-  JPEG, Radiance HDR, Ogg Vorbis, TrueType, Phenom scenes and data tables. All
+  JPEG, Radiance HDR, Ogg Vorbis, TrueType, the filled shapes of SVG that icons
+  are made of, scenes and data tables. All
   decoders are Resid, total, and fuzzed. No FBX: Veilmark has none, and Blender
   writes glTF.
 - **Each file is decoded in a region with no grants.** A hostile model can at
@@ -337,25 +338,62 @@ file, so none of these decoders ship in it.
   gives the same bytes on any machine, so results are cached by the hash of the
   input and the baker's version, and only changed files are baked again.
 - **Meshes** become clusters of up to 124 triangles, with coarser versions of
-  groups of clusters, so detail changes smoothly without hand-made levels.
+  groups of clusters, so detail changes smoothly without hand-made levels. A
+  group's rim does not move when it is thinned, so whatever mix of levels is
+  drawn has no cracks. No level adds corners, so joints and shapes move them all.
 - **Textures** become BC7 and BC5 for PCs and ASTC for Android. The encoders are
   a large piece of work and slow in any language; a fast mode is for daily use
-  and a slow one for release.
+  and a slow one for release. All take 16 bytes for 4 x 4 points. In a normal
+  packed as BC5 the two numbers are red and green; as ASTC, red and cover. The
+  shader makes the third.
+- **Smaller copies** are averaged as light, normals as arrows, and the cover of
+  leaves is raised so that they do not thin out far away.
 - **Vorbis files** are checked and repacked, not encoded again.
-- **Credits** are part of an asset's record. A pack with a missing licence does
-  not build, and the credits screen is generated. Veilmark ships CC BY work and
-  must name it.
+- **A model** is one file of columns the GPU can read as they are. Places are
+  three numbers of 16 bits on a grid as fine as the model's size allows, a power
+  of two so that they are exact; directions are two of 16 bits; a corner hangs
+  on its four strongest joints. Of a clip's keys only those are kept that the
+  skin would miss by a tenth of a millimetre for that track alone.
+- **What the game reads of all this it checks once**, strictly, so that nothing
+  after needs to. The baker reads each model back before it says it is good.
+- **Credits** stand in a `credits.toml` beside the files, for its folder and
+  those below: a table for each work, with its files, title, maker, licence and
+  source. A file that none names is not baked, nor is one whose licence asks for
+  a name that is missing. The credits screen reads the pack made of them.
+  Veilmark ships CC BY work and must name it.
 
 ## 13. Data tables
 
-Items, spells, quests, dialogue: rows in text files, checked against a Resid
+Items, spells, quests, dialogue: rows in JSON files, checked against a Resid
 record type.
 
-- The record is the schema. A wrong field, a missing reference or a number out
-  of range is a baker error with file and line.
-- References are written by name (`"iron_sword"`) and resolved to row numbers
-  when baked. A name that points nowhere fails the bake.
-- The game loads one packed table, not JSON.
+- **The record is the schema.** A game's data folder has a file `rows.resid`
+  with its types. The record `Rows` in it names the tables: `List(Ore) ores` is
+  `ores.json` beside it. The baker reads the types, so it needs nothing of the
+  game's own.
+
+  ```resid
+  pub type Tier = Int where value >= 1 && value <= 8;
+  pub type OreRow = Int;
+  pub type IconAsset = Str;
+  pub type Ore = { Str id; Str name; Tier tier; Option(OreRow) needs; IconAsset icon; };
+  pub type Rows = { List(Ore) ores; };
+  ```
+
+- **A wrong field, a missing one, a missing reference or a number out of range
+  is an error** with file, line and the way to the value:
+  `data/ores.json:3: iron.tier: 9 is no Tier: value >= 1 && value <= 8`. Nothing
+  is packed then.
+- **References** are of a type named for the record, `OreRow`, written by id
+  (`"iron"`) and baked to row numbers. `...Asset` is a file that is baked too.
+- **Choices** are written in small letters, `"deep_frost"`, and with what they
+  hold as `{"harm": {...}}`. No two types of a Resid program may have a choice
+  of the same name, so one may start with its type's: `EffectHarm`.
+- **People write less.** A record may be a list of its fields in order; a list of
+  records an object by id; a list of one thing the thing alone.
+- **The game loads one packed file, not JSON.** `bake reader` writes the
+  functions that read it from the same types. They check each number against its
+  rule again, and each row number against its table.
 - Mods add and change rows through the same checks (§20).
 
 ## 14. Drawing
@@ -561,7 +599,7 @@ translations.
 Code first, with scenes as text (settled), and a visual editor later that reads
 and writes the same files.
 
-**Proposal: TOML**, with one table for each entity, read by `resid-toml`.
+**TOML** (settled), with one table for each entity, read by `resid-toml`.
 
 ```toml
 [scene]
@@ -584,14 +622,17 @@ at = [14.0, 0.0, -1.5]
 - **The table's name is the entity's permanent name.** Saves and other scenes
   refer to it, and TOML itself refuses two of the same.
 - **Fields are checked** against the Resid record for that `kind`; unknown ones
-  are errors with a line number.
-- **Reuse:** `kind = "scene"`, with `from = "houses/vale_cottage"` and an
-  `[name.set]` table for the few things that differ.
-- **One way to print it.** `phenom fmt` orders fields by the record, numbers to
-  the millimetre. An editor that changes one thing changes one line, so two
-  people's work merges.
-- **Large scatterings** (grass, 46 small ruins) are rules with a seed, not
-  thousands of tables.
+  are errors with a line number. The record `Scene` in `rows.resid` (§13) names
+  the kinds: `List(Door) door`. What is no list is a table of its own, as
+  `Head scene`. Things refer to each other (`DoorRow`) and to rows by id.
+- **Reuse:** `kind = "scene"`, with `from = "houses/vale_cottage"`, `at` and
+  `turn`, and `[name.set.door]` for the few things that differ in its `door`. Its
+  things are then called `name/door`, and their `at` and `turn` move along.
+- **Later: one way to print it.** `phenom fmt` orders fields by the record,
+  numbers to the millimetre. An editor that changes one thing changes one line,
+  so two people's work merges.
+- **Later: large scatterings** (grass, 46 small ruins) are rules with a seed, not
+  thousands of tables. A rule is a kind like any other to the baker.
 - **Units:** metres, degrees, y up, facing -z, as glTF and Godot do.
 
 ### 21.1 What Resid still needs
@@ -657,8 +698,7 @@ Decided by the owner on 2026-12-23:
 Still open, with this document's proposal:
 
 1. **Sector positions** (§6), rather than one 64-bit float each.
-2. **TOML scenes** (§21), rather than a format of our own.
-3. **Hafen.** What a program gets there for graphics, sound and input is not
+2. **Hafen.** What a program gets there for graphics, sound and input is not
    known here. It decides whether Hafen can come before a Resid GPU driver.
 
 ## 24. What could sink it
@@ -677,6 +717,105 @@ Still open, with this document's proposal:
   creeping in.
 
 ## 25. Measured
+
+**The baker, 2026-12-25.** All of Veilmark's sources, 2,149 files of 1 GB with
+what lies beside them, for a PC with the fast packing: 4 minutes 5 s with 3
+threads on the same busy machine, 1.8 GB in 3,245 packs. Four plants from Poly
+Haven are refused, rightly: each names a picture that is not in the project.
+
+- Every model was read again from outside and held against its file: nodes stand
+  within 5 parts in 10 million, no corner is further off than half a step of its
+  grid, normals and tangents turn by less than 0.004 degrees, weights are off by
+  less than 1/160.
+- Clips shrank from 28.4 MB to 3.0 MB. At the skin, looked at on up to 400 places
+  of each model, they are off by at most 0.58 mm, where 0.5 was the aim: 3 of the
+  229 models go past it.
+- Not one of 9,000 damaged packs stopped the game's readers, and each model that
+  was still read held together.
+- The same bytes on x86 and on ARM under emulation, for a PC and for Android.
+- Tangents a file lacks are made here, not by MikkTSpace, which many bakers of
+  normal maps use: a seam may show where a map was baked for that. Not looked at.
+- **Not built yet:** `phenom fmt` and scatterings (§21).
+
+**Data tables, 2026-12-25.** All 41 of Veilmark's, 1.4 MB of JSON, held against
+208 types drawn from them. They bake in 0.2 s into 773 KB, and a program that
+does nothing but read them is done in 27 ms. All 46,186 values are what Python
+reads in the JSON.
+
+- One field must change: a sound's `loop` is sometimes `true` and sometimes a
+  number of seconds.
+- The types were drawn from the files by a script, so they are looser than those
+  one would write: no reference between tables was checked.
+- The reader for them is 3,500 lines and takes the compiler 16 s.
+
+**Clusters, 2026-12-25.** All 233 of Veilmark's models, 4.88 million triangles,
+became 124,902 clusters in 237 s of one thread on the same machine, still busy;
+the longest, a cliff of 194,080 triangles, took about 11 s.
+
+- From 12 points of view each, what is drawn has no crack in any of them, in 12
+  made surfaces that are hard (sheets on each other, 3,000 triangles on one
+  edge, no corner shared), and the finest level is the file's, triangle for
+  triangle.
+- The coarsest levels together have 109,906 triangles. Where a model stays finer,
+  it is made of many small pieces.
+- How far a level is off, measured by 400,000 points on each side, is about what
+  the clusters say of themselves, in the three models measured. A helmet of
+  36,238 triangles is as near with 11,342 and 5,503 as meshoptimizer gets
+  with as many; at 2,347 its mean distance is 1.3 times, and at 684 2.2 times
+  meshoptimizer's, which works on the whole surface at once and here kept only
+  places.
+- The same bytes on x86 and on ARM under emulation.
+
+**Packed textures, 2026-12-25.** One thread of the same cloud machine, with
+Resid's test suites on the other three. Decibels are how near the packed picture
+is to the source, unpacked by texture2ddecoder; more is nearer, and past about
+45 no one sees a difference. Beside it bc7enc (in etcpak) and ARM's astcenc at
+about the same pains, each in millions of points a second:
+
+| | Phenom | others |
+|---|---:|---:|
+| BC7 fast, map of the world | 42.8 dB, 14 | 42.9 dB, 19 |
+| BC7 fast, a cliff's colours | 46.7 dB, 11 | 47.0 dB, 18 |
+| BC7 slow, map of the world | 44.9 dB, 0.6 | 45.2 dB, 1.5 |
+| BC7 slow, a cliff's colours | 47.9 dB, 0.4 | 48.2 dB, 1.0 |
+| BC5 fast, normals of mail | 37.1 dB, 14 | |
+| ASTC fast, map of the world | 43.0 dB, 12 | 45.9 dB, 5 |
+| ASTC slow, map of the world | 45.3 dB, 0.8 | 46.3 dB, 1.5 |
+| ASTC fast, normals of mail | 33.1 dB, 4 | 35.3 dB, 0.7 |
+| ASTC slow, normals of mail | 35.6 dB, 0.6 | 37.2 dB, 0.4 |
+
+- The smaller copies are what numpy makes of the same sums, or one step of 255
+  beside it. All ten of a map 1,520 wide take 0.25 s, with reading it.
+- 84 packings of small pictures give the same bytes on x86 and on ARM under
+  emulation, slow and fast.
+- **Not built:** ASTC blocks larger than 4 x 4, which would save a phone memory,
+  and BC7's other four ways, two of which are for clear pictures.
+- **Not measured:** the P14s and any phone.
+
+**The baker's readers, 2026-12-25.** PNG, JPEG, Radiance HDR, JSON, glTF 2.0,
+Ogg Vorbis, TrueType and SVG icons, on the same cloud machine:
+
+- **Every picture and model Veilmark has is read, and read right:** 1,028 PNGs
+  point for point as Pillow reads them, 784 JPEGs as libjpeg does, and 233
+  models number for number as numpy reads their buffers. All models take 2 s.
+- **Sounds:** all 1,117 have the length they say, and no sample is off by more
+  than 0.0000004 from ffmpeg's decoder. The sky is right to the bit; the three
+  fonts are the same as fontTools reads them, and so are the 96 icons (curves to
+  a few hundred-thousandths of a point).
+- 180,000 damaged files were each refused or read; none stopped the reader, and
+  none got it past 1.5 GB.
+- **Refused by name:** progressive and CMYK JPEG, interlaced PNG, and in glTF
+  lines, points, strips, sparse accessors, cubic curves and buffers packed with
+  Draco or meshopt. Veilmark has none of them. A model may hold at most 128
+  million numbers.
+- Also refused: Vorbis with floors of the first kind (an old
+  way that no encoder at hand writes) and chained files; a font without outlines of its own kind
+  (OpenType's CFF); in SVG styles, transforms, groups that say something, lines
+  along paths, and gradients. A font's hints and its newer pair tables (GPOS)
+  are passed over.
+- The SVG reader found a fault in the Resid compiler: a record rebuilt in place
+  from its own fields could keep an old value. It needs a Resid with that fixed.
+- Sheen and any extension a file does not require are passed over.
 
 **The ground step, 2026-12-24.** `games/ride`: a rider gallops at up to 14 m/s
 from one end to the other of a made-up land 8 km long and 2 km wide, 48,000 ticks

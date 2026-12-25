@@ -3,3 +3,4 @@
 *.resid-notes.cbor
 *.resid-prov.cbor
 /build/
+__pycache__/

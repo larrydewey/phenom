@@ -1,0 +1,218 @@
+// Deflate (RFC 1951) inside zlib (RFC 1950), as PNG holds it. Reading is
+// total: whatever the bytes are, the answer is the data or why not. The
+// caller says how much there must be, so nothing small can grow without end.
+
+/// Where unpacking is: `o` bytes of `out` are written, and `hold` has the
+/// next `n` bits of `b`, those before byte `at`. Past the end of `b` come
+/// zeros, so `at` can pass it; `cut` tells.
+type Flat = { List(UInt(8)) out; Int o; Int at; Int hold; Int n; Str why; };
+
+/// The codes of one alphabet: for each `bits` bits ahead, the symbol times
+/// 16 and the length of its code, or 0 where no code starts so.
+type Codes = { List(Int(32)) by; Int bits; Bool ok; };
+
+Bool cut(Int len, Int at, Int n) { return at - (n >> 3) > len; }
+
+// The k bytes at `at` as a number (k < 8), zeros past the end.
+Int ahead(List(UInt(8)) b, Int at, Int k) {
+    if (at + 7 <= b.len()) {
+        Int v = (Int)b[at] | ((Int)b[at + 1] << 8) | ((Int)b[at + 2] << 16) | ((Int)b[at + 3] << 24) | ((Int)b[at + 4] << 32) | ((Int)b[at + 5] << 40) | ((Int)b[at + 6] << 48);
+        return v & ((1 << (k * 8)) - 1);
+    }
+    return ahead_slow(b, at, k, 0, 0);
+}
+Int ahead_slow(List(UInt(8)) b, Int at, Int k, Int i, Int v) { if (i >= k || at + i >= b.len()) { return v; } return ahead_slow(b, at, k, i + 1, v | ((Int)b[at + i] << (i * 8))); }
+
+// ─── Codes ─────────────────────────────────────────────────────────────
+
+List(Int) zeros(Int n) { List(Int) none = []; return none.grow(n, 0); }
+List(Int) counts(List(Int) len, Int i, List(Int) c) { if (i >= len.len()) { return c; } return counts(len, i + 1, c.with(len[i], c[len[i]] + 1)); }
+Int longest(List(Int) c, Int i) { if (i <= 0 || c[i] > 0) { return i; } return longest(c, i - 1); }
+// The first code of each length.
+List(Int) firsts(List(Int) c, Int i, Int code, List(Int) f) {
+    if (i > 15) { return f; }
+    Int next = (code + (if (i == 1) { 0 } else { c[i - 1] })) << 1;
+    return firsts(c, i + 1, next, f.with(i, next));
+}
+// How many of the 2^15 beginnings the codes take.
+Int taken(List(Int) c, Int i, Int sum) { if (i > 15) { return sum; } return taken(c, i + 1, sum + (c[i] << (15 - i))); }
+Int turned(Int v, Int n, Int out) { if (n <= 0) { return out; } return turned(v >> 1, n - 1, (out << 1) | (v & 1)); }
+List(Int(32)) entry(List(Int(32)) t, Int at, Int step, Int(32) v) { if (at >= t.len()) { return t; } return entry(t.with(at, v), at + step, step, v); }
+List(Int(32)) entries(List(Int) len, Int i, List(Int) next, List(Int(32)) t) {
+    if (i >= len.len()) { return t; }
+    Int n = len[i];
+    if (n == 0) { return entries(len, i + 1, next, t); }
+    return entries(len, i + 1, next.with(n, next[n] + 1), entry(t, turned(next[n], n, 0), 1 << n, (Int(32))(i * 16 + n)));
+}
+
+/// The codes with these lengths, each 0 to 15. A set that leaves beginnings
+/// free is allowed only when it is a single code of one bit, or none.
+Codes codes(List(Int) len) {
+    List(Int) c = counts(len, 0, zeros(16));
+    Int bits = longest(c, 15);
+    List(Int(32)) none = [];
+    if (bits == 0) { return Codes { .by = none.grow(2, (Int(32))0), .bits = 1, .ok = true }; }
+    Int sum = taken(c, 1, 0);
+    if (sum > 32768 || (sum < 32768 && bits != 1)) { return Codes { .by = none, .bits = 0, .ok = false }; }
+    return Codes { .by = entries(len, 0, firsts(c, 1, 0, zeros(16)), none.grow(1 << bits, (Int(32))0)), .bits = bits, .ok = true };
+}
+
+// ─── Blocks ────────────────────────────────────────────────────────────
+
+Int run_base(Int s) { return if (s < 8) { s + 3 } else { if (s == 28) { 258 } else { ((4 | (s & 3)) << ((s >> 2) - 1)) + 3 } }; }
+Int run_more(Int s) { return if (s < 8 || s == 28) { 0 } else { (s >> 2) - 1 }; }
+Int back_base(Int s) { return if (s < 4) { s + 1 } else { ((2 | (s & 1)) << ((s >> 1) - 1)) + 1 }; }
+Int back_more(Int s) { return if (s < 4) { 0 } else { (s >> 1) - 1 }; }
+
+List(UInt(8)) again(List(UInt(8)) out, Int from, Int to, Int n) { if (n <= 0) { return out; } return again(out.with(to, out[from]), from + 1, to + 1, n - 1); }
+
+Flat stop(List(UInt(8)) out, Int o, Str why) { return Flat { .out = out, .o = o, .at = 0, .hold = 0, .n = 0, .why = why }; }
+
+Str overfull() { return "it holds more than it should"; }
+Str is_cut() { return "it is cut"; }
+
+// The symbols of a block. One and its extra bits take at most 48 bits.
+Flat symbols(List(UInt(8)) b, Int at, Int hold, Int n, List(Int(32)) lit, Int lm, List(Int(32)) far, Int fm, List(UInt(8)) out, Int o) {
+    if (n < 48) {
+        Int k = (63 - n) >> 3;
+        if (cut(b.len(), at, n)) { return stop(out, o, is_cut()); }
+        return symbols(b, at + k, hold | (ahead(b, at, k) << n), n + k * 8, lit, lm, far, fm, out, o);
+    }
+    Int e = (Int)lit[hold & lm];
+    Int len = e & 15;
+    Int s = e >> 4;
+    if (len == 0) { return stop(out, o, "a code that means nothing"); }
+    if (s < 256) {
+        if (o >= out.len()) { return stop(out, o, overfull()); }
+        return symbols(b, at, hold >> len, n - len, lit, lm, far, fm, out.with(o, (UInt(8))s), o + 1);
+    }
+    if (s == 256) { return Flat { .out = out, .o = o, .at = at, .hold = hold >> len, .n = n - len, .why = "" }; }
+    if (s > 285) { return stop(out, o, "a length that means nothing"); }
+    Int h1 = hold >> len;
+    Int m = run_more(s - 257);
+    Int run = run_base(s - 257) + (h1 & ((1 << m) - 1));
+    Int h2 = h1 >> m;
+    Int d = (Int)far[h2 & fm];
+    Int dl = d & 15;
+    Int ds = d >> 4;
+    if (dl == 0 || ds > 29) { return stop(out, o, "a distance that means nothing"); }
+    Int h3 = h2 >> dl;
+    Int dm = back_more(ds);
+    Int back = back_base(ds) + (h3 & ((1 << dm) - 1));
+    if (back > o) { return stop(out, o, "a copy from before the start"); }
+    if (o + run > out.len()) { return stop(out, o, overfull()); }
+    return symbols(b, at, h3 >> dm, n - len - m - dl - dm, lit, lm, far, fm, again(out, o - back, o, run), o + run);
+}
+
+Flat by_codes(List(UInt(8)) b, Flat f, Codes lit, Codes far) {
+    return symbols(b, f.at, f.hold, f.n, lit.by, (1 << lit.bits) - 1, far.by, (1 << far.bits) - 1, f.out, f.o);
+}
+
+List(UInt(8)) plain(List(UInt(8)) b, Int from, List(UInt(8)) out, Int o, Int n) { if (n <= 0) { return out; } return plain(b, from + 1, out.with(o, b[from]), o + 1, n - 1); }
+Flat stored(List(UInt(8)) b, Flat f) {
+    // back to the first whole byte not looked at
+    Int at = f.at - (f.n >> 3);
+    if (at + 4 > b.len()) { return stop(f.out, f.o, is_cut()); }
+    Int n = (Int)b[at] | ((Int)b[at + 1] << 8);
+    if (n + ((Int)b[at + 2] | ((Int)b[at + 3] << 8)) != 65535) { return stop(f.out, f.o, "a stored block's length is wrong"); }
+    if (at + 4 + n > b.len()) { return stop(f.out, f.o, is_cut()); }
+    if (f.o + n > f.out.len()) { return stop(f.out, f.o, overfull()); }
+    return Flat { .out = plain(b, at + 4, f.out, f.o, n), .o = f.o + n, .at = at + 4 + n, .hold = 0, .n = 0, .why = "" };
+}
+
+// f with at least 48 bits ahead.
+Flat full(List(UInt(8)) b, Flat f) {
+    if (f.n >= 48) { return f; }
+    Int k = (63 - f.n) >> 3;
+    return Flat { .out = f.out, .o = f.o, .at = f.at + k, .hold = f.hold | (ahead(b, f.at, k) << f.n), .n = f.n + k * 8, .why = f.why };
+}
+Flat past(Flat f, Int n) { return Flat { .out = f.out, .o = f.o, .at = f.at, .hold = f.hold >> n, .n = f.n - n, .why = f.why }; }
+
+// Lengths of codes read, and where reading is then.
+type Lengths = { List(Int) len; Int at; Int hold; Int n; Str why; };
+
+List(Int) order() { return [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]; }
+List(Int) code_lengths(Int hold, Int i, Int n, List(Int) len) { if (i >= n) { return len; } return code_lengths(hold >> 3, i + 1, n, len.with(order()[i], hold & 7)); }
+Lengths lengths(List(UInt(8)) b, Int at, Int hold, Int n, List(Int(32)) by, List(Int) len, Int i) {
+    if (n < 16) {
+        Int k = (63 - n) >> 3;
+        if (cut(b.len(), at, n)) { return Lengths { .len = len, .at = at, .hold = 0, .n = 0, .why = is_cut() }; }
+        return lengths(b, at + k, hold | (ahead(b, at, k) << n), n + k * 8, by, len, i);
+    }
+    if (i >= len.len()) { return Lengths { .len = len, .at = at, .hold = hold, .n = n, .why = "" }; }
+    Int e = (Int)by[hold & (by.len() - 1)];
+    Int l = e & 15;
+    Int s = e >> 4;
+    if (l == 0) { return Lengths { .len = len, .at = at, .hold = 0, .n = 0, .why = "a code that means nothing" }; }
+    Int h = hold >> l;
+    if (s < 16) { return lengths(b, at, h, n - l, by, len.with(i, s), i + 1); }
+    if (s == 16 && i == 0) { return Lengths { .len = len, .at = at, .hold = 0, .n = 0, .why = "a repeat of nothing" }; }
+    Int more = if (s == 16) { 2 } else { if (s == 17) { 3 } else { 7 } };
+    Int times = (h & ((1 << more) - 1)) + (if (s == 18) { 11 } else { 3 });
+    if (i + times > len.len()) { return Lengths { .len = len, .at = at, .hold = 0, .n = 0, .why = "more code lengths than codes" }; }
+    Int v = if (s == 16) { len[i - 1] } else { 0 };
+    return lengths(b, at, h >> more, n - l - more, by, len.fill(i, times, v), i + times);
+}
+
+Flat own_codes(List(UInt(8)) b, Flat f0) {
+    Flat f = full(b, f0);
+    Int nl = (f.hold & 31) + 257;
+    Int nd = ((f.hold >> 5) & 31) + 1;
+    Int nc = ((f.hold >> 10) & 15) + 4;
+    if (nl > 286 || nd > 30) { return stop(f.out, f.o, "more codes than there are"); }
+    Flat g = full(b, past(f, 14));
+    // up to 57 bits of code lengths: the first 14, then the rest
+    Int n1 = min(nc, 14);
+    List(Int) c1 = code_lengths(g.hold, 0, n1, zeros(19));
+    Flat h = full(b, past(g, n1 * 3));
+    List(Int) c2 = code_lengths(h.hold, n1, nc, c1);
+    Codes cc = codes(c2);
+    if (!cc.ok) { return stop(f.out, f.o, "its codes do not fit together"); }
+    Flat r = past(h, (nc - n1) * 3);
+    Lengths l = lengths(b, r.at, r.hold, r.n, cc.by, zeros(nl + nd), 0);
+    if (l.why != "") { return stop(r.out, r.o, l.why); }
+    if (l.len[256] == 0) { return stop(r.out, r.o, "a block that cannot end"); }
+    Codes lit = codes(l.len[0..nl]);
+    Codes far = codes(l.len[nl..nl + nd]);
+    if (!lit.ok || !far.ok) { return stop(r.out, r.o, "its codes do not fit together"); }
+    return by_codes(b, Flat { .out = r.out, .o = r.o, .at = l.at, .hold = l.hold, .n = l.n, .why = "" }, lit, far);
+}
+
+List(Int) fixed_lengths() { return zeros(288).fill(0, 144, 8).fill(144, 112, 9).fill(256, 24, 7).fill(280, 8, 8); }
+
+Flat blocks(List(UInt(8)) b, Flat f0) {
+    Flat f = full(b, f0);
+    if (cut(b.len(), f.at, f.n - 3)) { return stop(f.out, f.o, is_cut()); }
+    Bool last = (f.hold & 1) == 1;
+    Int kind = (f.hold >> 1) & 3;
+    Flat g = past(f, 3);
+    Flat r = if (kind == 0) { stored(b, g) } else { if (kind == 1) { by_codes(b, g, codes(fixed_lengths()), codes(zeros(32).fill(0, 32, 5))) } else { if (kind == 2) { own_codes(b, g) } else { stop(g.out, g.o, "a block of no known kind") } } };
+    if (last || r.why != "") { return r; } return blocks(b, r);
+}
+
+type Sums = { Int a; Int b; };
+Sums sums(List(UInt(8)) d, Int i, Int stop, Int a, Int b) { if (i >= stop) { return Sums { .a = a % 65521, .b = b % 65521 }; } return sums(d, i + 1, stop, a + (Int)d[i], b + a + (Int)d[i]); }
+Int adler(List(UInt(8)) d, Int i, Int a, Int b) {
+    if (i >= d.len()) { return (b << 16) | a; }
+    Sums s = sums(d, i, min(i + 65536, d.len()), a, b);
+    return adler(d, min(i + 65536, d.len()), s.a, s.b);
+}
+
+/// The `want` bytes a zlib stream holds.
+pub Result(List(UInt(8)), Str) inflate(List(UInt(8)) b, Int want) {
+    if (b.len() < 6) { return Err(is_cut()); }
+    Int cmf = (Int)b[0];
+    Int flg = (Int)b[1];
+    if ((cmf & 15) != 8 || (cmf >> 4) > 7 || (cmf * 256 + flg) % 31 != 0 || (flg & 32) != 0) { return Err("not a zlib stream"); }
+    // deflate makes at most 1032 bytes out of one
+    if (want < 0 || want > b.len() * 1032) { return Err("it cannot hold what it should"); }
+    List(UInt(8)) none = [];
+    Flat f = blocks(b, Flat { .out = none.grow(want, (UInt(8))0), .o = 0, .at = 2, .hold = 0, .n = 0, .why = "" });
+    if (f.why != "") { return Err(f.why); }
+    if (f.o != want) { return Err("it holds less than it should"); }
+    Int e = f.at - (f.n >> 3);
+    if (e + 4 > b.len()) { return Err(is_cut()); }
+    Int sum = ((Int)b[e] << 24) | ((Int)b[e + 1] << 16) | ((Int)b[e + 2] << 8) | (Int)b[e + 3];
+    if (sum != adler(f.out, 0, 1, 0)) { return Err("its checksum is wrong"); }
+    return Ok(f.out);
+}

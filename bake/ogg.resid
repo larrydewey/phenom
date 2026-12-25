@@ -1,0 +1,81 @@
+// Ogg, the wrapping of a Vorbis file: its pages, each with its sum checked,
+// taken apart into packets.
+import "../engine/bytes.resid";
+import "../engine/vorbis.resid";
+
+/// A Vorbis sound taken out of its file. Packet p of the sound itself is
+/// b[at[p]..at[p + 1]]; `head` and `setup` are what it opens with (its
+/// comments are left out). `length`: how many samples a channel it lasts.
+pub type Ogg = { List(UInt(8)) head; List(UInt(8)) setup; List(UInt(8)) b; List(Int(32)) at; Int length; };
+
+Int turned(Int v, Int i) { if (i >= 8) { return v; } return turned(if ((v >> 31) != 0) { ((v << 1) & 4294967295) ^ 79764919 } else { v << 1 }, i + 1); }
+List(Int) sums(Int i, ListBuf(Int) o) { if (i >= 256) { return o.finish(); } return sums(i + 1, o.push(turned(i << 24, 0))); }
+// The page's own sum counts as 0.
+Int summed(List(UInt(8)) b, Int i, Int at, Int to, List(Int) t, Int v) {
+    if (i >= to) { return v; }
+    Int c = if (i >= at + 22 && i < at + 26) { 0 } else { (Int)b[i] };
+    return summed(b, i + 1, at, to, t, ((v << 8) & 4294967295) ^ t[(v >> 24) ^ c]);
+}
+
+// Where packets end in the bytes gathered so far.
+type Cut = { List(Int(32)) ends; Int n; Bool open; };
+Cut laced(List(UInt(8)) b, Int at, Int i, Int n, Int have, List(Int(32)) ends, Bool open) {
+    if (i >= n) { return Cut { .ends = ends, .n = have, .open = open }; }
+    Int l = (Int)b[at + 27 + i];
+    Int now = have + l;
+    return laced(b, at, i + 1, n, now, if (l < 255) { ends.concat([(Int(32))now]) } else { ends }, l == 255);
+}
+
+type Pages = { List(UInt(8)) b; List(Int(32)) ends; Int length; Str why; };
+Pages wrong(Str why) { return Pages { .b = [], .ends = [], .length = 0, .why = why }; }
+Pages pages(List(UInt(8)) f, Int at, Int serial, Int number_of, Int last, Bool open, Bool done, List(Int) t, List(UInt(8)) o, List(Int(32)) ends) {
+    if (at >= f.len() || done) { return if (open || !done) { wrong("it is cut") } else { Pages { .b = o, .ends = ends, .length = last, .why = "" } }; }
+    if (at + 27 > f.len() || number(f, at, 4) != 1399285583 || (Int)f[at + 4] != 0) { return wrong(f"no page where one should be, at byte {at}"); }
+    Int n = (Int)f[at + 26];
+    Int flags = (Int)f[at + 5];
+    if (at + 27 + n > f.len()) { return wrong("it is cut"); }
+    Cut c = laced(f, at, 0, n, o.len(), ends, open);
+    Int from = at + 27 + n;
+    Int to = from + c.n - o.len();
+    if (to > f.len()) { return wrong("it is cut"); }
+    if (summed(f, at, at, to, t, 0) != number(f, at + 22, 4)) { return wrong(f"page {number_of} is damaged"); }
+    if (number_of > 0 && number(f, at + 14, 4) != serial) { return wrong("it holds more than one stream"); }
+    if (number(f, at + 18, 4) != number_of || ((flags & 1) == 1) != open || ((flags & 2) == 2) != (number_of == 0)) { return wrong(f"page {number_of} is missing"); }
+    Int length = number(f, at + 6, 8);
+    return pages(f, to, number(f, at + 14, 4), number_of + 1, if (length == -1) { last } else { length }, c.open, (flags & 4) == 4, t, o.concat(f[from..to]), c.ends);
+}
+List(Int(32)) from_third(List(Int(32)) e, Int i, Int less, ListBuf(Int(32)) o) { if (i >= e.len()) { return o.finish(); } return from_third(e, i + 1, less, o.push((Int(32))((Int)e[i] - less))); }
+
+/// Whether these bytes begin as an Ogg file does.
+pub Bool ogg_is(List(UInt(8)) b) { return b.len() >= 4 && number(b, 0, 4) == 1399285583; }
+
+/// The Vorbis sound in this file.
+pub Result(Ogg, Str) ogg_read(List(UInt(8)) f) {
+    if (!ogg_is(f)) { return Err("it is no Ogg"); }
+    if (f.len() > 1073741824) { return Err("it is longer than 1 GB"); }
+    Pages p = pages(f, 0, 0, 0, 0, false, false, sums(0, ListBuf()), [], []);
+    if (p.why != "") { return Err(p.why); }
+    if (p.ends.len() < 4 || p.length < 0) { return Err("it holds no sound"); }
+    Int a = (Int)p.ends[0];
+    Int c = (Int)p.ends[1];
+    Int d = (Int)p.ends[2];
+    return Ok(Ogg { .head = p.b[0..a], .setup = p.b[c..d], .b = p.b[d..p.b.len()], .at = from_third(p.ends, 2, d, ListBuf()), .length = p.length });
+}
+
+type Played = { List(Float(32)) pcm; Bool ok; };
+Bool sane(List(Float(32)) v, Int i) { if (i >= v.len()) { return true; } if (!(abs((Float)v[i]) < 1000.0)) { return false; } return sane(v, i + 1); }
+Played play(Vorbis v, Ogg o, Int p, Tail t, List(Float(32)) pcm) {
+    if (p + 1 >= o.at.len()) { return Played { .pcm = pcm, .ok = true }; }
+    Sound s = vorbis_packet(v, t, o.b, (Int)o.at[p], (Int)o.at[p + 1]);
+    if (!sane(s.pcm, 0)) { return Played { .pcm = [], .ok = false }; }
+    return play(v, o, p + 1, s.tail, pcm.concat(s.pcm));
+}
+/// All of the sound, channel after channel in each sample.
+pub Result(List(Float(32)), Str) ogg_play(Ogg o) {
+    return match vorbis_open(o.head, o.setup) { Err(e) => Err(e), Ok(v) => whole(v, o, play(v, o, 0, vorbis_start(), [])) };
+}
+Result(List(Float(32)), Str) whole(Vorbis v, Ogg o, Played p) {
+    if (!p.ok) { return Err("it is far louder than any sound"); }
+    if (p.pcm.len() < o.length * v.ways) { return Err(f"it is shorter than it says: {p.pcm.len() / v.ways} of {o.length}"); }
+    return Ok(p.pcm[0..o.length * v.ways]);
+}

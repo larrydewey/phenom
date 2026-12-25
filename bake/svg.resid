@@ -1,0 +1,326 @@
+// The part of SVG that icons are made of: filled paths and circles, each in one
+// colour, one over the other. Anything else that would draw is refused.
+import "fmath.resid";
+
+/// One shape in one colour (red, green, blue in the low 24 bits). Ring r is a
+/// first point and then cubic curves of three points each, from point
+/// ends[r - 1] to ends[r]; a line is a curve too. `odd`: what lies inside is
+/// told by odd and even, not by which way the rings go round.
+pub type Layer = { Int color; Bool odd; List(Int(32)) ends; List(Float(32)) xy; };
+/// The square of numbers the icon is drawn on, and its shapes from below.
+pub type Icon = { Float left; Float top; Float wide; Float high; List(Layer) layers; };
+
+Int at_(List(UInt(8)) b, Int i) { return if (i < b.len()) { (Int)b[i] } else { -1 }; }
+Bool space(Int c) { return c == 32 || c == 10 || c == 13 || c == 9; }
+Int past(List(UInt(8)) b, Int i) { if (i < b.len() && space((Int)b[i])) { return past(b, i + 1); } return i; }
+Int find(List(UInt(8)) b, Int i, Int c) { if (i >= b.len() || (Int)b[i] == c) { return i; } return find(b, i + 1, c); }
+Bool letter(Int c) { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 45 || c == 58 || c == 95 || (c >= 48 && c <= 57); }
+Int name_end(List(UInt(8)) b, Int i) { if (i < b.len() && letter((Int)b[i])) { return name_end(b, i + 1); } return i; }
+Str text(List(UInt(8)) b, Int i, Int to, StrBuf o) { if (i >= to) { return o.finish(); } return text(b, i + 1, to, o.push(str_from_code(if ((Int)b[i] == 0 || (Int)b[i] > 126) { 63 } else { (Int)b[i] }))); }
+
+// ─── Elements ──────────────────────────────────────────────────────────
+
+/// An attribute: its name, and where its value lies.
+type Given = { Str name; Int from; Int to; };
+type Element = { Str name; List(Given) given; Int at; Bool ok; };
+Element attributes(List(UInt(8)) b, Str name, Int i, List(Given) o) {
+    Int p = past(b, i);
+    Int c = at_(b, p);
+    if (c == 62) { return Element { .name = name, .given = o, .at = p + 1, .ok = true }; }
+    if (c == 47 && at_(b, p + 1) == 62) { return Element { .name = name, .given = o, .at = p + 2, .ok = true }; }
+    Int e = name_end(b, p);
+    Int q = past(b, past(b, e) + 1);
+    Int quote = at_(b, q);
+    Int to = find(b, q + 1, quote);
+    if (e == p || at_(b, past(b, e)) != 61 || (quote != 34 && quote != 39) || to >= b.len() || o.len() > 64) { return Element { .name = name, .given = o, .at = p, .ok = false }; }
+    return attributes(b, name, to + 1, o.concat([Given { .name = text(b, p, e, StrBuf()), .from = q + 1, .to = to }]));
+}
+Given given_of(List(Given) g, Str name, Int i) {
+    if (i >= g.len()) { return Given { .name = "", .from = 0, .to = 0 }; }
+    if (g[i].name == name) { return g[i]; }
+    return given_of(g, name, i + 1);
+}
+
+// ─── Numbers ───────────────────────────────────────────────────────────
+
+type Num = { Float v; Int at; Bool ok; };
+Int figures(List(UInt(8)) b, Int i) { if (i < b.len() && (Int)b[i] >= 48 && (Int)b[i] <= 57) { return figures(b, i + 1); } return i; }
+Int gap_of(List(UInt(8)) b, Int i, Bool comma) {
+    Int p = past(b, i);
+    if (comma && at_(b, p) == 44) { return past(b, p + 1); }
+    return p;
+}
+// A number, with the comma or space before it.
+Num number_at(List(UInt(8)) b, Int i, Int to) {
+    Int p = gap_of(b, i, true);
+    Int sign = at_(b, p);
+    Int w = if (sign == 45 || sign == 43) { p + 1 } else { p };
+    Int d = figures(b, w);
+    Int f = if (at_(b, d) == 46) { figures(b, d + 1) } else { d };
+    Bool any = d > w || f > d + 1;
+    Int e = at_(b, f);
+    Int s = at_(b, f + 1);
+    Int from = if (s == 43 || s == 45) { f + 2 } else { f + 1 };
+    Int x = if ((e == 101 || e == 69) && figures(b, from) > from) { figures(b, from) } else { f };
+    if (!any || x > to || x - p > 60) { return Num { .v = 0.0, .at = i, .ok = false }; }
+    // "+.5" and "5." as others want them written
+    Float v = str_parse_float("0" + text(b, w, f, StrBuf()) + (if (at_(b, f - 1) == 46) { "0" } else { "" }) + text(b, f, x, StrBuf()));
+    return Num { .v = if (sign == 45) { 0.0 - v } else { v }, .at = x, .ok = abs(v) <= 1000000.0 };
+}
+type Nums = { List(Float) v; Int at; Bool ok; };
+// `n` numbers; those in `flags` (a bit each) are one figure, 0 or 1.
+Nums numbers(List(UInt(8)) b, Int i, Int to, Int n, Int flags, List(Float) o) {
+    if (o.len() >= n) { return Nums { .v = o, .at = i, .ok = true }; }
+    if (((flags >> o.len()) & 1) == 1) {
+        Int p = gap_of(b, i, true);
+        if (p >= to || (at_(b, p) != 48 && at_(b, p) != 49)) { return Nums { .v = o, .at = i, .ok = false }; }
+        return numbers(b, p + 1, to, n, flags, o.concat([if (at_(b, p) == 49) { 1.0 } else { 0.0 }]));
+    }
+    Num x = number_at(b, i, to);
+    if (!x.ok) { return Nums { .v = o, .at = i, .ok = false }; }
+    return numbers(b, x.at, to, n, flags, o.concat([x.v]));
+}
+
+// ─── Paths ─────────────────────────────────────────────────────────────
+
+/// A path being drawn: where the pen is, where the ring began, the last
+/// control point, and the command it came from (99 cubic, 113 quadratic, else 0).
+type Pen = { Float x; Float y; Float sx; Float sy; Float cx; Float cy; Int last; Bool open; };
+type Drawn = { Pen p; List(Int(32)) ends; List(Float(32)) xy; Str why; };
+
+List(Float(32)) point(List(Float(32)) xy, Float x, Float y) { return xy.concat([(Float(32))x, (Float(32))y]); }
+Pen pen_at(Pen p, Float x, Float y, Float cx, Float cy, Int last) { return Pen { .x = x, .y = y, .sx = p.sx, .sy = p.sy, .cx = cx, .cy = cy, .last = last, .open = true }; }
+// A ring begins with the first thing drawn, not with the move.
+List(Float(32)) begun(Pen p, List(Float(32)) xy) { return if (p.open) { xy } else { point(xy, p.x, p.y) }; }
+List(Float(32)) curve(Pen p, List(Float(32)) xy, Float ax, Float ay, Float bx, Float by, Float x, Float y) { return point(point(point(begun(p, xy), ax, ay), bx, by), x, y); }
+List(Float(32)) straight(Pen p, List(Float(32)) xy, Float x, Float y) { return curve(p, xy, p.x + (x - p.x) / 3.0, p.y + (y - p.y) / 3.0, p.x + (x - p.x) * 2.0 / 3.0, p.y + (y - p.y) * 2.0 / 3.0, x, y); }
+
+Float angle(Float ux, Float uy) { return arctan2(uy, ux); }
+// By halving: no arctangent is at hand, and icons have few arcs.
+Float arctan2(Float y, Float x) {
+    if (x == 0.0 && y == 0.0) { return 0.0; }
+    if (x < 0.0) { return if (y < 0.0) { arctan2(0.0 - y, 0.0 - x) - fm_pi() } else { arctan2(0.0 - y, 0.0 - x) + fm_pi() }; }
+    return halved(y, x, 0, 1.0);
+}
+// Turns closer and closer to the axis; then the angle is y / x.
+Float halved(Float y, Float x, Int n, Float k) {
+    Float r = sqrt(x * x + y * y);
+    if (n >= 20) { return k * y / r; }
+    return halved(y, x + r, n + 1, k * 2.0);
+}
+// An arc in pieces of at most a quarter turn.
+List(Float(32)) arcs(List(Float(32)) xy, Float cx, Float cy, Float rx, Float ry, Float c, Float s, Float a, Float step, Int n) {
+    if (n <= 0) { return xy; }
+    Float k = 4.0 / 3.0 * fm_sin(step / 4.0) / fm_cos(step / 4.0);
+    Float e = a + step;
+    Float x1 = rx * (fm_cos(a) - k * fm_sin(a));
+    Float y1 = ry * (fm_sin(a) + k * fm_cos(a));
+    Float x2 = rx * (fm_cos(e) + k * fm_sin(e));
+    Float y2 = ry * (fm_sin(e) - k * fm_cos(e));
+    Float x3 = rx * fm_cos(e);
+    Float y3 = ry * fm_sin(e);
+    return arcs(point(point(point(xy, cx + c * x1 - s * y1, cy + s * x1 + c * y1), cx + c * x2 - s * y2, cy + s * x2 + c * y2), cx + c * x3 - s * y3, cy + s * x3 + c * y3), cx, cy, rx, ry, c, s, e, step, n - 1);
+}
+List(Float(32)) arc(Pen p, List(Float(32)) xy, Float r1, Float r2, Float turn, Bool large, Bool sweep, Float x, Float y) {
+    if (p.x == x && p.y == y) { return begun(p, xy); }
+    if (abs(r1) < 0.000001 || abs(r2) < 0.000001) { return straight(p, xy, x, y); }
+    Float c = fm_cos(turn * fm_pi() / 180.0);
+    Float s = fm_sin(turn * fm_pi() / 180.0);
+    Float hx = (p.x - x) / 2.0;
+    Float hy = (p.y - y) / 2.0;
+    Float u = c * hx + s * hy;
+    Float v = c * hy - s * hx;
+    Float over = u * u / (r1 * r1) + v * v / (r2 * r2);
+    Float grow = if (over > 1.0) { sqrt(over) } else { 1.0 };
+    Float rx = abs(r1) * grow;
+    Float ry = abs(r2) * grow;
+    Float q = max(0.0, (rx * rx * ry * ry - rx * rx * v * v - ry * ry * u * u) / (rx * rx * v * v + ry * ry * u * u));
+    Float m = if (large == sweep) { 0.0 - sqrt(q) } else { sqrt(q) };
+    Float ox = m * rx * v / ry;
+    Float oy = 0.0 - m * ry * u / rx;
+    Float from = angle((u - ox) / rx, (v - oy) / ry);
+    Float d0 = angle((0.0 - u - ox) / rx, (0.0 - v - oy) / ry) - from;
+    Float d = if (sweep && d0 < 0.0) { d0 + 2.0 * fm_pi() } else { if (!sweep && d0 > 0.0) { d0 - 2.0 * fm_pi() } else { d0 } };
+    Int n = max(1, (Int)fm_ceil(abs(d) / (fm_pi() / 2.0 + 0.001)));
+    return arcs(begun(p, xy), c * ox - s * oy + (p.x + x) / 2.0, s * ox + c * oy + (p.y + y) / 2.0, rx, ry, c, s, from, d / (Float)n, n);
+}
+
+// How many numbers a command (as a small letter) takes; -1: it is none.
+Int wants(Int c) { return if (c == 109 || c == 108 || c == 116) { 2 } else { if (c == 104 || c == 118) { 1 } else { if (c == 99) { 6 } else { if (c == 115 || c == 113) { 4 } else { if (c == 97) { 7 } else { if (c == 122) { 0 } else { -1 } } } } } }; }
+Drawn stop(Drawn d, Str why) { return Drawn { .p = d.p, .ends = d.ends, .xy = d.xy, .why = why }; }
+Drawn ended(Pen p, List(Int(32)) ends, List(Float(32)) xy) {
+    Int n = xy.len() / 2;
+    Pen q = Pen { .x = p.x, .y = p.y, .sx = p.sx, .sy = p.sy, .cx = p.x, .cy = p.y, .last = 0, .open = false };
+    return Drawn { .p = q, .ends = if (p.open) { ends.concat([(Int(32))n]) } else { ends }, .xy = xy, .why = "" };
+}
+
+Drawn path(List(UInt(8)) b, Int i, Int to, Int before, Pen p, List(Int(32)) ends, List(Float(32)) xy) {
+    Int at = past(b, i);
+    if (at >= to) { return ended(p, ends, xy); }
+    if (xy.len() > 1000000) { return stop(ended(p, [], []), "a path has too many points"); }
+    Int l = at_(b, at);
+    Bool named = wants(l | 32) >= 0 && l >= 65;
+    // a command goes on for as long as numbers come; after a move, as a line
+    Int cmd = if (named) { l } else { if (before == 77) { 76 } else { if (before == 109) { 108 } else { before } } };
+    Int c = cmd | 32;
+    if (!named && (before == 0 || c == 122)) { return stop(ended(p, [], []), "a path has a command that is none"); }
+    if (before == 0 && c != 109) { return stop(ended(p, [], []), "a path begins without a place"); }
+    if (c == 122) {
+        // sums of many steps come back to where they began but for the last bits
+        List(Float(32)) shut = if (p.open && abs(p.x - p.sx) + abs(p.y - p.sy) > 0.0015) { straight(p, xy, p.sx, p.sy) } else { xy };
+        Drawn e = ended(Pen { .x = p.sx, .y = p.sy, .sx = p.sx, .sy = p.sy, .cx = 0.0, .cy = 0.0, .last = 0, .open = p.open }, ends, shut);
+        return path(b, at + 1, to, cmd, e.p, e.ends, e.xy);
+    }
+    Nums n = numbers(b, if (named) { at + 1 } else { at }, to, wants(c), if (c == 97) { 24 } else { 0 }, []);
+    if (!n.ok) { return stop(ended(p, [], []), "a path lacks a number"); }
+    Float ox = if (cmd >= 97) { p.x } else { 0.0 };
+    Float oy = if (cmd >= 97) { p.y } else { 0.0 };
+    List(Float) v = n.v;
+    if (c == 109) {
+        Drawn e = ended(p, ends, xy);
+        Float x = ox + v[0];
+        Float y = oy + v[1];
+        return path(b, n.at, to, cmd, Pen { .x = x, .y = y, .sx = x, .sy = y, .cx = x, .cy = y, .last = 0, .open = false }, e.ends, e.xy);
+    }
+    if (c == 104 || c == 118 || c == 108) {
+        Float x = if (c == 118) { p.x } else { ox + v[0] };
+        Float y = if (c == 104) { p.y } else { if (c == 118) { oy + v[0] } else { oy + v[1] } };
+        return path(b, n.at, to, cmd, pen_at(p, x, y, x, y, 0), ends, straight(p, xy, x, y));
+    }
+    if (c == 97) {
+        Float x = ox + v[5];
+        Float y = oy + v[6];
+        return path(b, n.at, to, cmd, pen_at(p, x, y, x, y, 0), ends, arc(p, xy, v[0], v[1], v[2], v[3] == 1.0, v[4] == 1.0, x, y));
+    }
+    // the first control point of a smooth curve mirrors the last one
+    Bool mirror = (c == 115 && p.last == 99) || (c == 116 && p.last == 113);
+    Float mx = if (mirror) { 2.0 * p.x - p.cx } else { p.x };
+    Float my = if (mirror) { 2.0 * p.y - p.cy } else { p.y };
+    if (c == 99 || c == 115) {
+        Int k = if (c == 99) { 2 } else { 0 };
+        Float ax = if (c == 99) { ox + v[0] } else { mx };
+        Float ay = if (c == 99) { oy + v[1] } else { my };
+        Float x = ox + v[k + 2];
+        Float y = oy + v[k + 3];
+        return path(b, n.at, to, cmd, pen_at(p, x, y, ox + v[k], oy + v[k + 1], 99), ends, curve(p, xy, ax, ay, ox + v[k], oy + v[k + 1], x, y));
+    }
+    Float qx = if (c == 113) { ox + v[0] } else { mx };
+    Float qy = if (c == 113) { oy + v[1] } else { my };
+    Int k = if (c == 113) { 2 } else { 0 };
+    Float x = ox + v[k];
+    Float y = oy + v[k + 1];
+    return path(b, n.at, to, cmd, pen_at(p, x, y, qx, qy, 113), ends, curve(p, xy, p.x + (qx - p.x) * 2.0 / 3.0, p.y + (qy - p.y) * 2.0 / 3.0, x + (qx - x) * 2.0 / 3.0, y + (qy - y) * 2.0 / 3.0, x, y));
+}
+
+// ─── The file ──────────────────────────────────────────────────────────
+
+Int hexd(Int c) { return if (c >= 48 && c <= 57) { c - 48 } else { if ((c | 32) >= 97 && (c | 32) <= 102) { (c | 32) - 87 } else { -1000000000 } }; }
+Int hexes(Str s, Int i, Int v) { if (i >= str_len(s)) { return v; } return hexes(s, i + 1, v * 16 + hexd(str_char_at(s, i))); }
+// A colour; -1 draws nothing, -2 is not known.
+Int color_of(Str s) {
+    if (s == "" || s == "black") { return 0; }
+    if (s == "none" || s == "transparent") { return -1; }
+    if (s == "white") { return 16777215; }
+    if (str_starts_with(s, "#") && str_len(s) == 7) { return max(-2, hexes(s, 1, 0)); }
+    if (str_starts_with(s, "#") && str_len(s) == 4) {
+        Int v = hexes(s, 1, 0);
+        return if (v < 0) { -2 } else { ((v >> 8) * 17) << 16 | (((v >> 4) & 15) * 17) << 8 | ((v & 15) * 17) };
+    }
+    return -2;
+}
+Icon blank() { return Icon { .left = 0.0, .top = 0.0, .wide = 0.0, .high = 0.0, .layers = [] }; }
+Icon over(Icon i, Layer l) { return Icon { .left = i.left, .top = i.top, .wide = i.wide, .high = i.high, .layers = i.layers.concat([l]) }; }
+
+// What would change how a shape is drawn, and is not read here.
+Str strange(List(Given) g, Int i) {
+    if (i >= g.len()) { return ""; }
+    Str n = g[i].name;
+    if (n == "transform" || n == "style" || n == "class" || n == "opacity" || n == "stroke-dasharray" || n == "stroke-opacity" || n == "fill-opacity" || n == "clip-path" || n == "mask" || n == "filter") { return n; }
+    return strange(g, i + 1);
+}
+
+type Got = { Icon i; Str why; };
+Got no(Str why) { return Got { .i = blank(), .why = why }; }
+Got shape(List(UInt(8)) b, Element e, Icon i) {
+    Str odd = strange(e.given, 0);
+    if (odd != "") { return no("it uses " + odd); }
+    Given f = given_of(e.given, "fill", 0);
+    Int c = color_of(text(b, f.from, f.to, StrBuf()));
+    Given st = given_of(e.given, "stroke", 0);
+    Int line = if (st.name == "") { -1 } else { color_of(text(b, st.from, st.to, StrBuf())) };
+    if (line >= 0 && e.name != "circle") { return no("it uses stroke on a path: turn it into a filled one"); }
+    if (c == -2 || line == -2) { return no("a colour is not known: " + text(b, f.from, f.to, StrBuf())); }
+    if (c == -1 && line == -1) { return Got { .i = i, .why = "" }; }
+    Given r = given_of(e.given, "fill-rule", 0);
+    Bool eo = text(b, r.from, r.to, StrBuf()) == "evenodd";
+    Pen p0 = Pen { .x = 0.0, .y = 0.0, .sx = 0.0, .sy = 0.0, .cx = 0.0, .cy = 0.0, .last = 0, .open = false };
+    if (e.name == "path") {
+        Given d = given_of(e.given, "d", 0);
+        Drawn o = path(b, d.from, d.to, 0, p0, [], []);
+        return if (o.why != "") { no(o.why) } else { Got { .i = over(i, Layer { .color = c, .odd = eo, .ends = o.ends, .xy = o.xy }), .why = "" } };
+    }
+    Given gx = given_of(e.given, "cx", 0);
+    Given gy = given_of(e.given, "cy", 0);
+    Given gr = given_of(e.given, "r", 0);
+    Num x = number_at(b, gx.from, gx.to);
+    Num y = number_at(b, gy.from, gy.to);
+    Num r0 = number_at(b, gr.from, gr.to);
+    if (!r0.ok || (gx.name != "" && !x.ok) || (gy.name != "" && !y.ok) || r0.v <= 0.0) { return no("a circle is wrong"); }
+    Icon o = if (c < 0) { i } else { over(i, Layer { .color = c, .odd = false, .ends = [(Int(32))13], .xy = round([], x.v, y.v, r0.v) }) };
+    if (line < 0) { return Got { .i = o, .why = "" }; }
+    // a line along a circle is a circle with a hole
+    Given gw = given_of(e.given, "stroke-width", 0);
+    Num w = number_at(b, gw.from, gw.to);
+    Float half = if (gw.name == "") { 0.5 } else { w.v / 2.0 };
+    if ((gw.name != "" && !w.ok) || half <= 0.0 || half >= r0.v) { return no("a circle's line is wrong"); }
+    return Got { .i = over(o, Layer { .color = line, .odd = true, .ends = [(Int(32))13, (Int(32))26], .xy = round(round([], x.v, y.v, r0.v + half), x.v, y.v, r0.v - half) }), .why = "" };
+}
+List(Float(32)) round(List(Float(32)) xy, Float x, Float y, Float r) { return arcs(point(xy, x + r, y), x, y, r, r, 1.0, 0.0, 0.0, fm_pi() / 2.0, 4); }
+Got page(List(UInt(8)) b, Element e) {
+    Given v = given_of(e.given, "viewBox", 0);
+    Nums n = numbers(b, v.from, v.to, 4, 0, []);
+    if (!n.ok || n.v[2] <= 0.0 || n.v[3] <= 0.0) { return no("it says no viewBox"); }
+    Str odd = strange(e.given, 0);
+    if (odd != "" || given_of(e.given, "fill", 0).name != "") { return no("its svg element does more than hold shapes"); }
+    return Got { .i = Icon { .left = n.v[0], .top = n.v[1], .wide = n.v[2], .high = n.v[3], .layers = [] }, .why = "" };
+}
+Int comment_end(List(UInt(8)) b, Int i) { if (i + 2 >= b.len() || ((Int)b[i] == 45 && (Int)b[i + 1] == 45 && (Int)b[i + 2] == 62)) { return i + 3; } return comment_end(b, i + 1); }
+Got elements(List(UInt(8)) b, Int i, Bool begun, Icon o) {
+    Int at = find(b, i, 60);
+    if (at >= b.len()) { return if (begun) { Got { .i = o, .why = "" } } else { no("it is no SVG") }; }
+    Int c = at_(b, at + 1);
+    if (c == 33 && at_(b, at + 2) == 45 && at_(b, at + 3) == 45) { return elements(b, comment_end(b, at + 4), begun, o); }
+    if (c == 47 || c == 63) { return elements(b, find(b, at, 62) + 1, begun, o); }
+    Str name = text(b, at + 1, min(name_end(b, at + 1), at + 40), StrBuf());
+    Element e = attributes(b, name, name_end(b, at + 1), []);
+    if (name == "" || !e.ok) { return no(f"byte {e.at} fits nothing"); }
+    if (!begun) {
+        if (name != "svg") { return no("it is no SVG"); }
+        Got p = page(b, e);
+        return if (p.why != "") { p } else { elements(b, e.at, true, p.i) };
+    }
+    if (name == "title" || name == "desc" || (name == "g" && e.given.len() == 0)) { return elements(b, e.at, true, o); }
+    if (name != "path" && name != "circle") { return no("it uses " + name); }
+    Got g = shape(b, e, o);
+    return if (g.why != "") { g } else { elements(b, e.at, true, g.i) };
+}
+
+/// The icon in this file.
+pub Result(Icon, Str) svg_read(List(UInt(8)) b) {
+    if (b.len() > 16777216) { return Err("it is longer than 16 MB"); }
+    Got g = elements(b, 0, false, blank());
+    return if (g.why != "") { Err(g.why) } else { Ok(g.i) };
+}
+/// Whether these bytes may be an SVG: they begin with a tag.
+pub Bool svg_is(List(UInt(8)) b) { return at_(b, past(b, 0)) == 60; }
+
+test "an arc of no width is a line" {
+    Str s = "<svg viewBox='0 0 9 9'><path d='M3 0A0 5 0 1 1 9 9'/></svg>";
+    expect(match svg_read(of_text(s, 0, ListBuf())) { Ok(i) => f"{i.layers[0].xy}", Err(e) => e }).toEqual("[3, 0, 5, 3, 7, 6, 9, 9]");
+}
+List(UInt(8)) of_text(Str s, Int i, ListBuf(UInt(8)) o) { if (i >= str_len(s)) { return o.finish(); } return of_text(s, i + 1, o.push((UInt(8))str_char_at(s, i))); }
+test "angles" {
+    expect(abs(arctan2(1.0, 1.0) - 0.7853981633974483) < 0.00000000001).toEqual(true);
+    expect(abs(arctan2(-1.0, -0.5) + 2.0344439357957027) < 0.00000000001).toEqual(true);
+    expect(abs(arctan2(0.0, -2.0) - 3.141592653589793) < 0.00000000001).toEqual(true);
+}

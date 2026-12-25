@@ -9,9 +9,11 @@ pass=0; fail=0
 ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 
+depmap "$W/depmap"
+
 # The tests beside the code, and those over several modules.
-for f in $(grep -lE '^test "' engine/*.resid games/*/*.resid tests/*_test.resid); do
-    if "$RESIDC" test "$PWD/$f" --testbin-dir "$W" > "$W/log" 2>&1; then ok; else bad "$f"; tail -20 "$W/log"; fi
+for f in $(grep -lE '^test "' engine/*.resid bake/*.resid games/*/*.resid tests/*_test.resid); do
+    if "$RESIDC" test "$PWD/$f" --testbin-dir "$W" -depmap "$W/depmap" > "$W/log" 2>&1; then ok; else bad "$f"; tail -20 "$W/log"; fi
 done
 
 # The walkers.
@@ -59,6 +61,49 @@ for c in range(768):
 f.seek(0); f.write(b)
 EOF
 "$W/ride" go "$W/other" 400 0 > "$W/out" 2>&1; [ $? = 1 ] && grep -q "its bytes are not the ones" "$W/out" && ok || bad "a damaged cell: $(cat "$W/out")"
+
+# The baker's readers: every kind of picture, model, sound, font and icon as
+# others read it (want.txt, from make.py), and damaged files, which may be refused
+# but may not stop it.
+if "$RESIDC" "$PWD/bake/look.resid" -o "$W/look" > "$W/log" 2>&1; then
+    python3 -I tests/bake/same.py "$W/look" > "$W/log" 2>&1 && ok || { bad "a file is read otherwise"; head -c 3000 "$W/log"; }
+    python3 -I tests/bake/fuzz.py "$W/look" 100 > "$W/log" 2>&1 && ok || { bad "a damaged file"; cat "$W/log"; }
+else bad "bake/look does not build"; tail -20 "$W/log"; fi
+if "$RESIDC" "$PWD/bake/pack.resid" -o "$W/pack" > "$W/log" 2>&1; then
+    python3 -I tests/bake/packs.py "$W/pack" > "$W/log" 2>&1 && ok || { bad "a picture packs otherwise"; cat "$W/log"; }
+else bad "bake/pack does not build"; tail -20 "$W/log"; fi
+if "$RESIDC" "$PWD/bake/cluster.resid" -o "$W/cluster" > "$W/log" 2>&1; then
+    python3 -I tests/bake/shapes.py "$W/shapes"
+    SUMS=tests/bake/clusters.txt python3 -I tests/bake/clusters.py "$W/cluster" "$W"/shapes/*.glb > "$W/log" 2>&1 && ok || { bad "a surface's clusters are wrong"; cat "$W/log"; }
+else bad "bake/cluster does not build"; tail -20 "$W/log"; fi
+
+# The baker as a whole: small models that have everything it keeps, against
+# their files; the same bytes as ever, for a PC and for Android; a second run
+# that bakes nothing; and what the game reads of all that, damaged.
+if "$RESIDC" "$PWD/bake/bake.resid" -o "$W/bake" -depmap "$W/depmap" > "$W/log" 2>&1 && "$RESIDC" "$PWD/bake/read.resid" -o "$W/read" > "$W/log" 2>&1; then
+    cp -r tests/bake/whole "$W/one"; cp tests/bake/files/{few.ttf,curves.svg,runs.hdr,grey.jpg} $(ls tests/bake/files/*.ogg | grep -v /x_ | head -2) "$W/one"
+    for t in pc android; do
+        "$W/bake" "$W/one" "$W/$t" $t > "$W/log" 2>&1 || { bad "the baker"; cat "$W/log"; }
+        grep "^$t	" tests/bake/baked.txt | cut -f2- | cmp - "$W/$t/names" > "$W/log" 2>&1 && ok || { bad "baked for $t: other bytes"; cat "$W/log"; }
+    done
+    python3 -I tests/bake/models_check.py "$W/one" "$W/pc" > "$W/log" 2>&1 && ok || { bad "a baked model is far from its file"; cat "$W/log"; }
+    "$W/bake" tests/bake/files "$W/pc" > "$W/log" 2>&1; tail -1 "$W/log" | grep -q "^46 baked, 36 refused" && ok || { bad "the baker takes or refuses other files"; cat "$W/log"; }
+    mkdir -p "$W/bare/in"; cp tests/bake/files/{few.ttf,curves.svg} "$W/bare/in"; printf '[a]\nfiles = ["f*.ttf", "gone.*"]\nlicence = "own"\n' > "$W/bare/in/credits.toml"
+    "$W/bake" "$W/bare" "$W/none" > "$W/log" 2>&1; [ $? = 1 ] && printf 'in/curves.svg\trefused: no credits.toml says whose it is\nin/credits.toml:2: a.files[1]: in/gone.* is no file here\n1 baked, 2 refused\n' | cmp - "$W/log" && ok || { bad "a file without a licence"; cat "$W/log"; }
+    touch "$W/then"; "$W/bake" "$W/one" "$W/pc" > "$W/log" 2>&1; [ -z "$(find "$W/pc" -newer "$W/then" -type f ! -name names)" ] && ok || bad "the baker bakes again what it has"
+    cp "$W"/android/????????????????* "$W/pc/"
+    python3 -I tests/bake/packs_fuzz.py "$W/read" "$W/pc" 100 > "$W/log" 2>&1 && ok || { bad "a damaged pack"; cat "$W/log"; }
+    # Tables and scenes: the reader the baker writes is the one beside the
+    # types, and what the game reads is what the files say; then damaged packs
+    # and damaged files.
+    G=tests/bake/game; packed() { awk -F'[\t ]' -v f="$1" -v d="$W/game/" '$1 == f { print d $3 }' "$W/game/names"; }
+    "$W/bake" reader $G/data/rows.resid ../../../../engine | cmp - $G/data/rows_read.resid > "$W/log" 2>&1 && ok || { bad "the reader of tests/bake/game is not what the baker writes"; cat "$W/log"; }
+    "$W/bake" $G "$W/game" > "$W/log" 2>&1 && cmp tests/bake/game_names.txt "$W/game/names" >> "$W/log" 2>&1 && ok || { bad "tables or scenes: other bytes"; cat "$W/log"; }
+    if "$RESIDC" "$PWD/$G/show.resid" -o "$W/show" > "$W/log" 2>&1; then
+        "$W/show" $(packed data/rows.resid) $(packed scenes/houses/cottage.toml) $(packed scenes/vale.toml) 2>&1 | diff tests/bake/game.txt - > "$W/log" && ok || { bad "tables or scenes read otherwise"; cat "$W/log"; }
+        python3 -I tests/bake/game_fuzz.py "$W/bake" "$W/show" "$W/game" 300 > "$W/log" 2>&1 && ok || { bad "a damaged table or scene"; cat "$W/log"; }
+    else bad "$G/show does not build"; tail -20 "$W/log"; fi
+else bad "bake/bake or bake/read does not build"; tail -20 "$W/log"; fi
 
 # Where the compiler may copy a list or a record of the engine or the game
 # rather than write into it. A new line here is a column that something keeps

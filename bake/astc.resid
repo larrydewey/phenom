@@ -1,0 +1,329 @@
+// Textures for Android: ASTC in blocks of 4 x 4 points, 16 bytes each. A block
+// is lines through its colours, as in BC7, but how many steps a line has and
+// how finely its ends are written is free, as long as 128 bits hold both.
+//
+// Numbers are kept in bits, or in threes or fives and bits; five threes take
+// 8 bits and three fives take 7, laid between the bits of those numbers.
+import "fit.resid";
+import "bc7.resid";
+
+// ─── Tables ────────────────────────────────────────────────────────────
+
+/// A way to keep numbers 0 to `count` - 1: each is a three or a five (or
+/// neither: `odd` 1) above `bits` bits.
+type Kept = { Int count; Int odd; Int bits; };
+Kept range_of(Int count) {
+    if (count % 5 == 0) { return Kept { .count = count, .odd = 5, .bits = log(count / 5, 0) }; }
+    if (count % 3 == 0) { return Kept { .count = count, .odd = 3, .bits = log(count / 3, 0) }; }
+    return Kept { .count = count, .odd = 1, .bits = log(count, 0) };
+}
+Int log(Int v, Int n) { if (v <= 1) { return n; } return log(v / 2, n + 1); }
+Int bits_for(Kept r, Int n) { return n * r.bits + (if (r.odd == 3) { (8 * n + 4) / 5 } else { if (r.odd == 5) { (7 * n + 2) / 3 } else { 0 } }); }
+
+// What a kept number stands for, 0 to 255 for an end.
+Int end_value(Kept r, Int v) {
+    Int n = r.bits;
+    Int m = v & ((1 << n) - 1);
+    if (r.odd == 1) { return spread(m, n, 8); }
+    Int d = v >> n;
+    Int a = if ((m & 1) == 1) { 511 } else { 0 };
+    Int h = m >> 1;
+    Int c = if (r.odd == 3) { [204, 93, 44, 22, 11, 5][n - 1] } else { [113, 54, 26, 13, 6][n - 1] };
+    Int b = if (r.odd == 3) { [0, h * 278, h * 133, h * 65, h * 32 + (h >> 2), h * 16 + (h >> 4)][n - 1] } else { [0, h * 268, h * 130 + (h >> 1), h * 64 + (h >> 1), h * 32 + (h >> 3)][n - 1] };
+    Int t = (d * c + b) ^ a;
+    return (a & 128) | (t >> 2);
+}
+// `m` of `n` bits said again and again until there are `to`.
+Int spread(Int m, Int n, Int to) { return if (n >= to) { m >> (n - to) } else { spread((m << n) | m, n * 2, to) }; }
+// And 0 to 64 for a step.
+Int step_value(Kept r, Int v) {
+    Int n = r.bits;
+    Int m = v & ((1 << n) - 1);
+    Int w = if (r.odd == 1) { spread(m, n, 6) } else { if (n == 0) { if (r.odd == 3) { [0, 32, 63][v] } else { [0, 16, 32, 47, 63][v] } } else { step_odd(r, v >> n, m, n) } };
+    return if (w > 32) { w + 1 } else { w };
+}
+Int step_odd(Kept r, Int d, Int m, Int n) {
+    Int a = if ((m & 1) == 1) { 127 } else { 0 };
+    Int h = m >> 1;
+    Int c = if (r.odd == 3) { [50, 23, 11][n - 1] } else { [28, 13][n - 1] };
+    Int b = if (r.odd == 3) { [0, h * 69, h * 32 + h][n - 1] } else { [0, h * 66][n - 1] };
+    Int t = (d * c + b) ^ a;
+    return (a & 32) | (t >> 2);
+}
+
+// Five threes from 8 bits, as a number of five digits; and three fives from 7.
+Int threes(Int t) {
+    Bool top = ((t >> 2) & 7) == 7;
+    Int c = if (top) { ((t >> 5) << 2) | (t & 3) } else { t & 31 };
+    Bool two = ((t >> 5) & 3) == 3;
+    Int t4 = if (top || two) { 2 } else { t >> 7 };
+    Int t3 = if (top) { 2 } else { if (two) { t >> 7 } else { (t >> 5) & 3 } };
+    Int low = if ((c & 3) == 3) { 18 + (c >> 4) * 3 + first3(c >> 2) } else { if (((c >> 2) & 3) == 3) { 24 + (c & 3) } else { (c >> 4) * 9 + ((c >> 2) & 3) * 3 + first3(c) } };
+    return low + t3 * 27 + t4 * 81;
+}
+Int first3(Int c) { return if ((c & 2) == 2) { 2 } else { c & 1 }; }
+Int fives(Int q) {
+    Bool two = ((q >> 1) & 3) == 3;
+    if (two && (q >> 5) == 0) { return 24 + 25 * (if ((q & 1) == 1) { 4 } else { (q >> 3) & 3 }); }
+    Int c = if (two) { (((q >> 3) & 3) << 3) | ((3 - (q >> 5)) << 1) | (q & 1) } else { q & 31 };
+    Int q2 = if (two) { 4 } else { q >> 5 };
+    return (if ((c & 7) == 5) { 20 + (c >> 3) } else { (c >> 3) * 5 + (c & 7) }) + q2 * 25;
+}
+// Which bits say these digits: the least, whose upper bits a short group may drop.
+List(Int(32)) back3(Int t, List(Int(32)) o) { if (t < 0) { return o; } return back3(t - 1, o.with(threes(t), (Int(32))t)); }
+List(Int(32)) back5(Int t, List(Int(32)) o) { if (t < 0) { return o; } return back5(t - 1, o.with(fives(t), (Int(32))t)); }
+
+/// The kept number nearest to each value, times 256, and what it stands for.
+type Near = { Kept r; List(Int(32)) at; };
+Int near_end(Kept r, Int want, Int v, Int best) {
+    if (v >= r.count) { return best * 256 + end_value(r, best); }
+    return near_end(r, want, v + 1, if (abs(end_value(r, v) - want) < abs(end_value(r, best) - want)) { v } else { best });
+}
+List(Int(32)) near_ends(Kept r, Int i, ListBuf(Int(32)) o) { if (i >= 256) { return o.finish(); } return near_ends(r, i + 1, o.push((Int(32))near_end(r, i, 0, 0))); }
+Int near_step(Kept r, Int want, Int v, Int best) {
+    if (v >= r.count) { return best * 256 + step_value(r, best); }
+    return near_step(r, want, v + 1, if (abs(step_value(r, v) - want) < abs(step_value(r, best) - want)) { v } else { best });
+}
+List(Int(32)) near_steps(Kept r, Int i, ListBuf(Int(32)) o) { if (i > 64) { return o.finish(); } return near_steps(r, i + 1, o.push((Int(32))near_step(r, i, 0, 0))); }
+
+/// A shape of a block: how many steps, how fine the ends, how many numbers the
+/// ends are (`ends`), in how many parts, and whether cover has its own steps.
+type Shape = { Near step; Near end; Int ends; Int parts; Bool own; };
+Shape shape(Int step, Int end, Int ends, Int parts, Bool own) {
+    Kept s = range_of(step);
+    Kept e = range_of(end);
+    return Shape { .step = Near { .r = s, .at = near_steps(s, 0, ListBuf()) }, .end = Near { .r = e, .at = near_ends(e, 0, ListBuf()) }, .ends = ends, .parts = parts, .own = own };
+}
+/// All that packing needs, made once.
+pub type Tables = { List(Int(32)) t3; List(Int(32)) t5; List(Shape) solid; List(Shape) cover; List(Shape) apart; List(Shape) normal; List(Shape) slope; List(Shape) two; List(Shape) slopes; List(Int(32)) cut; List(Int(32)) cut_at; };
+pub Tables astc_tables() {
+    List(Int(32)) c = cut_list(0, [], []).bits;
+    return Tables { .t3 = back3(255, numbers0(243, ListBuf())), .t5 = back5(127, numbers0(125, ListBuf())),
+        .solid = [shape(16, 192, 6, 1, false), shape(12, 256, 6, 1, false), shape(20, 96, 6, 1, false), shape(24, 64, 6, 1, false), shape(32, 32, 6, 1, false)],
+        .cover = [shape(8, 192, 8, 1, false), shape(12, 96, 8, 1, false), shape(6, 256, 8, 1, false), shape(16, 48, 8, 1, false)],
+        .apart = [shape(4, 48, 8, 1, true), shape(3, 128, 8, 1, true)],
+        .normal = [shape(5, 256, 4, 1, true), shape(6, 64, 4, 1, true)],
+        .slope = [shape(16, 256, 4, 1, false), shape(24, 256, 4, 1, false), shape(32, 192, 4, 1, false)],
+        .slopes = [shape(6, 128, 4, 2, false), shape(8, 80, 4, 2, false)],
+        .two = [shape(5, 32, 6, 2, false), shape(4, 40, 6, 2, false), shape(6, 24, 6, 2, false)],
+        .cut = c, .cut_at = cut_list(0, [], []).at };
+}
+List(Int(32)) numbers0(Int n, ListBuf(Int(32)) o) { if (n <= 0) { return o.finish(); } return numbers0(n - 1, o.push(0)); }
+
+// ─── Blocks in two parts ───────────────────────────────────────────────
+
+// The format makes its 1024 ways to cut a block from a number each.
+Int low32(Int v) { return v & 4294967295; }
+Int mixed(Int p0) {
+    Int a = p0 ^ (p0 >> 15);
+    Int b = low32(a - low32(a << 17));
+    Int c = low32(b + (b << 7));
+    Int d = low32(c + (c << 4));
+    Int e = d ^ (d >> 5);
+    Int f = low32(e + (e << 16));
+    Int g = f ^ (f >> 7);
+    Int h = g ^ (g >> 3);
+    Int i = h ^ low32(h << 6);
+    return i ^ (i >> 17);
+}
+Int squared(Int r, Int at) { return ((r >> at) & 15) * ((r >> at) & 15); }
+Int cut_bits(Int seed, Int r, Int i, Int o) {
+    if (i >= 16) { return o; }
+    Int s = if ((seed & 2) == 2) { 4 } else { 5 };
+    Int one = if ((seed & 1) == 1) { s } else { 5 };
+    Int two = if ((seed & 1) == 1) { 5 } else { s };
+    Int x = (i & 3) * 2;
+    Int y = (i >> 2) * 2;
+    Int a = ((squared(r, 0) >> one) * x + (squared(r, 4) >> two) * y + (r >> 14)) & 63;
+    Int b = ((squared(r, 8) >> one) * x + (squared(r, 12) >> two) * y + (r >> 10)) & 63;
+    return cut_bits(seed, r, i + 1, if (a >= b) { o } else { o | (1 << i) });
+}
+type Cuts = { List(Int(32)) bits; List(Int(32)) at; };
+Int ones(Int v, Int n) { if (v == 0) { return n; } return ones(v & (v - 1), n + 1); }
+Bool has(List(Int(32)) v, Int x, Int i) { if (i >= v.len()) { return false; } if ((Int)v[i] == x) { return true; } return has(v, x, i + 1); }
+// The first 64 that differ and leave neither part less than 3 points.
+Cuts cut_list(Int seed, List(Int(32)) bits, List(Int(32)) at) {
+    if (seed >= 1024 || bits.len() >= 64) { return Cuts { .bits = bits, .at = at }; }
+    Int b = cut_bits(seed, mixed(seed + 1024), 0, 0);
+    Int n = ones(b, 0);
+    if (n < 3 || n > 13 || has(bits, b, 0) || has(bits, 65535 - b, 0)) { return cut_list(seed + 1, bits, at); }
+    return cut_list(seed + 1, bits.concat([(Int(32))b]), at.concat([(Int(32))seed]));
+}
+
+// ─── Fitting ───────────────────────────────────────────────────────────
+
+Float(32) end_near(Near n, Float(32) v) { return (Float(32))((Int)n.at[(Int)whole1(v)] & 255); }
+Ends ends_near(Near n, Ends e, Bool cover) {
+    return Ends { .r0 = end_near(n, e.r0), .g0 = end_near(n, e.g0), .b0 = end_near(n, e.b0), .a0 = if (cover) { end_near(n, e.a0) } else { (Float(32))255.0 },
+                  .r1 = end_near(n, e.r1), .g1 = end_near(n, e.g1), .b1 = end_near(n, e.b1), .a1 = if (cover) { end_near(n, e.a1) } else { (Float(32))255.0 } };
+}
+Float(32) at64(List(Int(32)) t, Float(32) v) { return (Float(32))((Int)t[(Int)v] & 255); }
+// Steps that can be written, in 64ths.
+Vec(Float(32), 16) steps_near(Near n, Vec(Float(32), 16) s) {
+    List(Int(32)) t = n.at;
+    Vec(Float(32), 16) v = [at64(t, s[0]), at64(t, s[1]), at64(t, s[2]), at64(t, s[3]), at64(t, s[4]), at64(t, s[5]), at64(t, s[6]), at64(t, s[7]), at64(t, s[8]), at64(t, s[9]), at64(t, s[10]), at64(t, s[11]), at64(t, s[12]), at64(t, s[13]), at64(t, s[14]), at64(t, s[15])];
+    return v;
+}
+Vec(Float(32), 16) past(Vec(Float(32), 16) u, Float(32) a, Float(32) b, Vec(Float(32), 16) v) { return u * ((b - a) * (Float(32))0.015625) + a - v; }
+type Fit = { Ends e; Float(32) off; };
+Fit fitted(Shape h, Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Vec(Float(32), 16) w, Ends e, Bool cover, Int rounds, Fit best) {
+    Ends q = ends_near(h.end, e, cover);
+    Vec(Float(32), 16) u = steps_near(h.step, steps(r, g, b, a, q, 64.0));
+    Vec(Float(32), 16) dr = past(u, q.r0, q.r1, r);
+    Vec(Float(32), 16) dg = past(u, q.g0, q.g1, g);
+    Vec(Float(32), 16) db = past(u, q.b0, q.b1, b);
+    Vec(Float(32), 16) da = past(u, q.a0, q.a1, a);
+    Float(32) off = total((dr * dr + dg * dg + db * db + da * da) * w);
+    Fit now = if (off < best.off) { Fit { .e = q, .off = off } } else { best };
+    if (rounds <= 0 || off >= best.off || off < 0.5) { return now; }
+    return fitted(h, r, g, b, a, w, best_ends(r, g, b, a, w, u * (Float(32))0.015625, q), cover, rounds - 1, now);
+}
+Fit fit_from(Shape h, Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Vec(Float(32), 16) w, Ends e, Bool cover, Int rounds) {
+    Fit f = fitted(h, r, g, b, a, w, e, cover, rounds, Fit { .e = e, .off = 1000000000.0 });
+    // the darker end comes first; the other order means something else
+    return if (f.e.r0 + f.e.g0 + f.e.b0 > f.e.r1 + f.e.g1 + f.e.b1) { Fit { .e = turned(f.e), .off = f.off } } else { f };
+}
+
+// ─── Writing ───────────────────────────────────────────────────────────
+
+Int kept(Near n, Float(32) v) { return (Int)n.at[(Int)v] >> 8; }
+Int part(List(Int(32)) v, Int i) { return if (i < v.len()) { (Int)v[i] } else { 0 }; }
+Bits put_if(Bits b, Bool on, Int v, Int c) { return if (on) { put(b, v, c) } else { b }; }
+// Numbers in groups of five or three.
+Bits put_all(Bits o, Tables t, Kept r, List(Int(32)) v, Int i) {
+    if (i >= v.len()) { return o; }
+    Int n = r.bits;
+    if (r.odd == 1) { return put_all(put(o, (Int)v[i], n), t, r, v, i + 1); }
+    Int m = (1 << n) - 1;
+    Int l = v.len();
+    Int a = part(v, i);
+    Int b = part(v, i + 1);
+    Int c = part(v, i + 2);
+    if (r.odd == 5) {
+        Int q = (Int)t.t5[(a >> n) + (b >> n) * 5 + (c >> n) * 25];
+        Bits x = put(put(o, a & m, n), q & 7, 3);
+        Bits y = put_if(put_if(x, i + 1 < l, b & m, n), i + 1 < l, (q >> 3) & 3, 2);
+        return put_all(put_if(put_if(y, i + 2 < l, c & m, n), i + 2 < l, q >> 5, 2), t, r, v, i + 3);
+    }
+    Int d = part(v, i + 3);
+    Int e = part(v, i + 4);
+    Int q = (Int)t.t3[(a >> n) + (b >> n) * 3 + (c >> n) * 9 + (d >> n) * 27 + (e >> n) * 81];
+    Bits x = put(put(o, a & m, n), q & 3, 2);
+    Bits y = put_if(put_if(x, i + 1 < l, b & m, n), i + 1 < l, (q >> 2) & 3, 2);
+    Bits z = put_if(put_if(y, i + 2 < l, c & m, n), i + 2 < l, (q >> 4) & 1, 1);
+    Bits p = put_if(put_if(z, i + 3 < l, d & m, n), i + 3 < l, (q >> 5) & 3, 2);
+    return put_all(put_if(put_if(p, i + 4 < l, e & m, n), i + 4 < l, q >> 7, 1), t, r, v, i + 5);
+}
+UInt(64) swapped(UInt(64) v, UInt(64) m, Int s) { return ((v >> s) & m) | ((v & m) << s); }
+// The bits of a word from the last to the first.
+UInt(64) mirrored(UInt(64) v) {
+    UInt(64) a = swapped(swapped(swapped(v, 6148914691236517205, 1), 3689348814741910323, 2), 1085102592571150095, 4);
+    UInt(64) b = swapped(swapped(a, 71777214294589695, 8), 281470681808895, 16);
+    return (b >> 32) | (b << 32);
+}
+List(Int(32)) codes(Near n, Vec(Float(32), 16) u, Vec(Float(32), 16) v, Bool own, Int i, ListBuf(Int(32)) o) {
+    if (i >= 16) { return o.finish(); }
+    ListBuf(Int(32)) p = o.push((Int(32))kept(n, u[i]));
+    return codes(n, u, v, own, i + 1, if (own) { p.push((Int(32))kept(n, v[i])) } else { p });
+}
+List(Int(32)) end_codes(Near n, Ends e, Int ends) {
+    List(Int(32)) l = [(Int(32))kept(n, e.r0), (Int(32))kept(n, e.r1)];
+    List(Int(32)) a = [(Int(32))kept(n, e.a0), (Int(32))kept(n, e.a1)];
+    if (ends == 4) { return l.concat(a); }
+    List(Int(32)) c = l.concat([(Int(32))kept(n, e.g0), (Int(32))kept(n, e.g1), (Int(32))kept(n, e.b0), (Int(32))kept(n, e.b1)]);
+    return if (ends == 8) { c.concat(a) } else { c };
+}
+// How many steps, in the bits where the format wants it, for a 4 x 4 grid.
+Int mode(Int steps, Bool own) {
+    Int r = if (steps <= 6) { steps } else { if (steps == 8) { 7 } else { if (steps <= 12) { 5 + steps / 2 } else { if (steps == 16) { 12 } else { if (steps <= 24) { 8 + steps / 4 } else { 15 } } } } };
+    return (if (own) { 1024 } else { 0 }) | ((r >> 3) << 9) | 64 | ((r & 1) << 4) | ((r >> 1) & 3);
+}
+Packed written(Tables t, Shape h, List(Int(32)) ends, List(Int(32)) st, Int cut, Float(32) off) {
+    Int kind = if (h.ends == 4) { 4 } else { if (h.ends == 8) { 12 } else { 8 } };
+    Bits a = Bits { .lo = (UInt(64))(mode(h.step.r.count, h.own) | ((h.parts - 1) << 11)), .hi = 0, .n = 13 };
+    Bits b = if (h.parts == 2) { put(put(a, cut, 10), kind << 2, 6) } else { put(a, kind, 4) };
+    Bits c = put_all(b, t, h.end.r, ends, 0);
+    // the steps lie from the other end, their bits the other way round
+    Bits s = put_all(Bits { .lo = 0, .hi = 0, .n = 0 }, t, h.step.r, st, 0);
+    Bits o = Bits { .lo = c.lo | mirrored(s.hi), .hi = c.hi | mirrored(s.lo), .n = 128 };
+    if (!h.own) { return Packed { .lo = o.lo, .hi = o.hi, .off = off }; }
+    // which colour has its own steps: cover
+    Bits w = put(Bits { .lo = 0, .hi = 0, .n = 126 - s.n }, 3, 2);
+    return Packed { .lo = o.lo | w.lo, .hi = o.hi | w.hi, .off = off };
+}
+
+Packed line_block(Tables t, Shape h, Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Ends e, Int rounds) {
+    Vec(Float(32), 16) w = splat(1.0);
+    Fit f = fit_from(h, r, g, b, a, w, e, h.ends != 6, rounds);
+    Vec(Float(32), 16) u = steps_near(h.step, steps(r, g, b, a, f.e, 64.0));
+    return written(t, h, end_codes(h.end, f.e, h.ends), codes(h.step, u, u, false, 0, ListBuf()), 0, f.off);
+}
+Packed all_lines(Tables t, List(Shape) hs, Int i, Int n, Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Ends e, Int rounds, Packed best) {
+    if (i >= n) { return best; }
+    return all_lines(t, hs, i + 1, n, r, g, b, a, e, rounds, nearer(best, line_block(t, hs[i], r, g, b, a, e, rounds)));
+}
+// The colours along one line and cover along its own.
+Packed apart(Tables t, List(Shape) hs, Int i, Int n, Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Int rounds, Packed best) {
+    if (i >= n) { return best; }
+    Shape h = hs[i];
+    Vec(Float(32), 16) w = splat(1.0);
+    Vec(Float(32), 16) no = splat(0.0);
+    Fit f = fit_from(h, r, g, b, no, w, line_through(r, g, b, no, w, 4), true, rounds);
+    Fit k = fitted(h, no, no, no, a, w, line_through(no, no, no, a, w, 1), true, rounds, Fit { .e = f.e, .off = 1000000000.0 });
+    Vec(Float(32), 16) u = steps_near(h.step, steps(r, g, b, no, f.e, 64.0));
+    Vec(Float(32), 16) v = steps_near(h.step, steps(no, no, no, a, k.e, 64.0));
+    Ends e = Ends { .r0 = f.e.r0, .g0 = f.e.g0, .b0 = f.e.b0, .a0 = k.e.a0, .r1 = f.e.r1, .g1 = f.e.g1, .b1 = f.e.b1, .a1 = k.e.a1 };
+    return apart(t, hs, i + 1, n, r, g, b, a, rounds, nearer(best, written(t, h, end_codes(h.end, e, h.ends), codes(h.step, u, v, true, 0, ListBuf()), 0, f.off + k.off)));
+}
+Packed cut_block(Tables t, Shape h, Int cut, Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Vec(Float(32), 16) wx, Vec(Float(32), 16) wy, Ends x0, Ends y0) {
+    Fit x = fit_from(h, r, g, b, a, wx, x0, h.ends != 6, 3);
+    Fit y = fit_from(h, r, g, b, a, wy, y0, h.ends != 6, 3);
+    Vec(Float(32), 16) u = steps_near(h.step, steps(r, g, b, a, x.e, 64.0)) * wx + steps_near(h.step, steps(r, g, b, a, y.e, 64.0)) * wy;
+    return written(t, h, end_codes(h.end, x.e, h.ends).concat(end_codes(h.end, y.e, h.ends)), codes(h.step, u, u, false, 0, ListBuf()), cut, x.off + y.off);
+}
+Packed all_cuts(Tables t, List(Shape) hs, Int i, Int cut, Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Vec(Float(32), 16) wx, Vec(Float(32), 16) wy, Ends x, Ends y, Packed best) {
+    if (i >= hs.len()) { return best; }
+    return all_cuts(t, hs, i + 1, cut, r, g, b, a, wx, wy, x, y, nearer(best, cut_block(t, hs[i], cut, r, g, b, a, wx, wy, x, y)));
+}
+Packed two_parts(Tables t, List(Shape) hs, Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, List(Float(32)) c, Int tries, Packed best) {
+    if (tries <= 0) { return best; }
+    Int k = least_at(c, 1, 0);
+    if (c[k] >= best.off) { return best; }
+    Vec(Float(32), 16) one = splat(1.0);
+    Vec(Float(32), 16) wy = those((Int)t.cut[k]);
+    Vec(Float(32), 16) wx = one - wy;
+    Packed x = all_cuts(t, hs, 0, (Int)t.cut_at[k], r, g, b, a, wx, wy, line_through(r, g, b, a, wx, 6), line_through(r, g, b, a, wy, 6), best);
+    return two_parts(t, hs, r, g, b, a, c.with(k, 1000000000.0), tries - 1, x);
+}
+
+Bool same(Vec(Float(32), 16) v) { Vec(Bool, 16) d = v != v[0]; return !d.any(); }
+Int twice(Float(32) v) { return (Int)v * 257; }
+
+/// One block of ASTC.
+pub Packed astc_block(Tables t, Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Bool slow) {
+    if (same(r) && same(g) && same(b) && same(a)) { return Packed { .lo = 18446744073709551100, .hi = put(put(put(Bits { .lo = (UInt(64))twice(r[0]), .hi = 0, .n = 16 }, twice(g[0]), 16), twice(b[0]), 16), twice(a[0]), 16).lo, .off = 0.0 }; }
+    // greys need one number for an end, not three
+    Vec(Bool, 16) hue = (r != g) | (g != b);
+    if (!hue.any()) { return astc_normal(t, r, a, slow); }
+    Vec(Bool, 16) see = a < 255.0;
+    Vec(Float(32), 16) w = splat(1.0);
+    Packed none = Packed { .lo = 0, .hi = 0, .off = 1000000000.0 };
+    Ends e = line_through(r, g, b, a, w, if (slow) { 6 } else { 3 });
+    Int rounds = if (slow) { 4 } else { 1 };
+    if (see.any()) { return apart(t, t.apart, 0, if (slow) { 2 } else { 1 }, r, g, b, a, rounds, all_lines(t, t.cover, 0, if (slow) { 4 } else { 1 }, r, g, b, a, e, rounds, none)); }
+    Packed x = all_lines(t, t.solid, 0, if (slow) { 5 } else { 1 }, r, g, b, a, e, rounds, none);
+    if (!slow || x.off < 8.0) { return x; }
+    return two_parts(t, t.two, r, g, b, a, cuts(r, g, b, t.cut, 0, []), 6, x);
+}
+/// One block for a normal: red as red, green and blue, and green as cover.
+pub Packed astc_normal(Tables t, Vec(Float(32), 16) r, Vec(Float(32), 16) g, Bool slow) {
+    Vec(Float(32), 16) w = splat(1.0);
+    Packed none = Packed { .lo = 0, .hi = 0, .off = 1000000000.0 };
+    Ends e = line_through(r, r, r, g, w, if (slow) { 6 } else { 3 });
+    Int rounds = if (slow) { 4 } else { 1 };
+    Packed x = apart(t, t.normal, 0, if (slow) { 2 } else { 1 }, r, r, r, g, rounds, all_lines(t, t.slope, 0, if (slow) { 3 } else { 1 }, r, r, r, g, e, rounds, none));
+    if (!slow || x.off < 8.0) { return x; }
+    Vec(Float(32), 16) no = splat(0.0);
+    // red counts three times in `off`, and less than that here
+    return two_parts(t, t.slopes, r, r, r, g, cuts(r, g, no, t.cut, 0, []), 6, x);
+}

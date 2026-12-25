@@ -1,0 +1,129 @@
+// A line through the colours of a block of 4 x 4 points: what every way of
+// packing textures for the GPU begins with. A block is four vectors, one per
+// colour, of 16 numbers from 0 to 255; `w` says which points count (1 or 0).
+//
+// All of it is additions, products and square roots, in one order, so a
+// texture packs to the same bytes on every machine.
+
+/// Two ends of a line, in all four colours.
+pub type Ends = { Float(32) r0; Float(32) g0; Float(32) b0; Float(32) a0; Float(32) r1; Float(32) g1; Float(32) b1; Float(32) a1; };
+
+/// The nearest whole number, for what lies within 4 million of 0.
+pub Vec(Float(32), 16) whole(Vec(Float(32), 16) v) { return v + 12582912.0 - 12582912.0; }
+pub Float(32) whole1(Float(32) v) { return v + (Float(32))12582912.0 - (Float(32))12582912.0; }
+/// The sum of all, in pairs.
+pub Float(32) total(Vec(Float(32), 16) v) {
+    Vec(Int(32), 16) l = lanes();
+    Vec(Float(32), 16) a = v + v.shuffle(l.wrapping_add(8));
+    Vec(Float(32), 16) b = a + a.shuffle(l.wrapping_add(4));
+    return b[0] + b[1] + (b[2] + b[3]);
+}
+/// The greatest of all.
+pub Float(32) most_of(Vec(Float(32), 16) v) {
+    Vec(Int(32), 16) l = lanes();
+    Vec(Float(32), 16) a = max(v, v.shuffle(l.wrapping_add(8)));
+    Vec(Float(32), 16) b = max(a, a.shuffle(l.wrapping_add(4)));
+    return max(max(b[0], b[1]), max(b[2], b[3]));
+}
+pub Float(32) held(Float(32) v) { return max((Float(32))0.0, min((Float(32))255.0, v)); }
+
+type Way = { Float(32) x; Float(32) y; Float(32) z; Float(32) q; };
+type Spread = { Float(32) rr; Float(32) rg; Float(32) rb; Float(32) ra; Float(32) gg; Float(32) gb; Float(32) ga; Float(32) bb; Float(32) ba; Float(32) aa; };
+// The direction in which the colours differ most, by turning a guess toward it.
+Way main_way(Spread s, Way v, Int n) {
+    Float(32) x = s.rr * v.x + s.rg * v.y + s.rb * v.z + s.ra * v.q;
+    Float(32) y = s.rg * v.x + s.gg * v.y + s.gb * v.z + s.ga * v.q;
+    Float(32) z = s.rb * v.x + s.gb * v.y + s.bb * v.z + s.ba * v.q;
+    Float(32) q = s.ra * v.x + s.ga * v.y + s.ba * v.z + s.aa * v.q;
+    Float(32) l = x * x + y * y + z * z + q * q;
+    if (l < 0.000001) { return Way { .x = 0.5, .y = 0.5, .z = 0.5, .q = 0.5 }; }
+    Float(32) k = (Float(32))(1.0 / sqrt((Float)l));
+    Way o = Way { .x = x * k, .y = y * k, .z = z * k, .q = q * k };
+    if (n <= 1) { return o; }
+    return main_way(s, o, n - 1);
+}
+Spread spread_of(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Vec(Float(32), 16) w) {
+    Vec(Float(32), 16) rw = r * w;
+    Vec(Float(32), 16) gw = g * w;
+    Vec(Float(32), 16) bw = b * w;
+    return Spread { .rr = total(rw * r), .rg = total(rw * g), .rb = total(rw * b), .ra = total(rw * a), .gg = total(gw * g), .gb = total(gw * b), .ga = total(gw * a), .bb = total(bw * b), .ba = total(bw * a), .aa = total(a * w * a) };
+}
+// The row with the most in it is a guess that cannot lie across the way.
+Way first_way(Spread s) {
+    if (s.rr >= s.gg && s.rr >= s.bb && s.rr >= s.aa) { return Way { .x = s.rr, .y = s.rg, .z = s.rb, .q = s.ra }; }
+    if (s.gg >= s.bb && s.gg >= s.aa) { return Way { .x = s.rg, .y = s.gg, .z = s.gb, .q = s.ga }; }
+    if (s.bb >= s.aa) { return Way { .x = s.rb, .y = s.gb, .z = s.bb, .q = s.ba }; }
+    return Way { .x = s.ra, .y = s.ga, .z = s.ba, .q = s.aa };
+}
+
+/// The line that lies closest to the points that count, from the first of them
+/// along it to the last.
+pub Ends line_through(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Vec(Float(32), 16) w, Int turns) {
+    Float(32) n = (Float(32))1.0 / max((Float(32))1.0, total(w));
+    Float(32) mr = total(r * w) * n;
+    Float(32) mg = total(g * w) * n;
+    Float(32) mb = total(b * w) * n;
+    Float(32) ma = total(a * w) * n;
+    Vec(Float(32), 16) dr = (r - mr) * w;
+    Vec(Float(32), 16) dg = (g - mg) * w;
+    Vec(Float(32), 16) db = (b - mb) * w;
+    Vec(Float(32), 16) da = (a - ma) * w;
+    Spread s = spread_of(dr, dg, db, da, w);
+    Way v = main_way(s, first_way(s), turns);
+    Vec(Float(32), 16) t = dr * v.x + dg * v.y + db * v.z + da * v.q;
+    Float(32) hi = most_of(t);
+    Float(32) lo = (Float(32))0.0 - most_of(t * (Float(32))-1.0);
+    return Ends { .r0 = held(mr + v.x * lo), .g0 = held(mg + v.y * lo), .b0 = held(mb + v.z * lo), .a0 = held(ma + v.q * lo), .r1 = held(mr + v.x * hi), .g1 = held(mg + v.y * hi), .b1 = held(mb + v.z * hi), .a1 = held(ma + v.q * hi) };
+}
+
+/// How far the points lie from their line, squared and summed: a cheap guess
+/// at how well a part of a block will pack.
+pub Float(32) off_line(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Vec(Float(32), 16) w) {
+    Float(32) n = (Float(32))1.0 / max((Float(32))1.0, total(w));
+    Vec(Float(32), 16) dr = (r - total(r * w) * n) * w;
+    Vec(Float(32), 16) dg = (g - total(g * w) * n) * w;
+    Vec(Float(32), 16) db = (b - total(b * w) * n) * w;
+    Vec(Float(32), 16) da = (a - total(a * w) * n) * w;
+    Spread s = spread_of(dr, dg, db, da, w);
+    Way v = main_way(s, first_way(s), 2);
+    Vec(Float(32), 16) t = dr * v.x + dg * v.y + db * v.z + da * v.q;
+    return max((Float(32))0.0, s.rr + s.gg + s.bb + s.aa - total(t * t));
+}
+
+/// Which of `most` + 1 even steps from one end to the other is nearest.
+pub Vec(Float(32), 16) steps(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Ends e, Float(32) most) {
+    Float(32) x = e.r1 - e.r0;
+    Float(32) y = e.g1 - e.g0;
+    Float(32) z = e.b1 - e.b0;
+    Float(32) q = e.a1 - e.a0;
+    Float(32) l = x * x + y * y + z * z + q * q;
+    Float(32) k = if (l < 0.5) { (Float(32))0.0 } else { most / l };
+    Vec(Float(32), 16) t = ((r - e.r0) * x + (g - e.g0) * y + (b - e.b0) * z + (a - e.a0) * q) * k;
+    Vec(Float(32), 16) zero = splat(0.0);
+    Vec(Float(32), 16) top = splat(most);
+    return whole(max(zero, min(top, t)));
+}
+
+/// The ends that fit best when each point is `u` of the way (0 to 1) along.
+/// With all points at one place on the line there is no best: `e` stays.
+pub Ends best_ends(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Vec(Float(32), 16) w, Vec(Float(32), 16) u, Ends e) {
+    Vec(Float(32), 16) one = splat(1.0);
+    Vec(Float(32), 16) p = (one - u) * w;
+    Vec(Float(32), 16) q = u * w;
+    Float(32) pp = total(p * p);
+    Float(32) pq = total(p * q);
+    Float(32) qq = total(q * q);
+    Float(32) det = pp * qq - pq * pq;
+    if (det < 0.01) { return e; }
+    Float(32) k = (Float(32))1.0 / det;
+    Float(32) xr = total(r * p);
+    Float(32) yr = total(r * q);
+    Float(32) xg = total(g * p);
+    Float(32) yg = total(g * q);
+    Float(32) xb = total(b * p);
+    Float(32) yb = total(b * q);
+    Float(32) xa = total(a * p);
+    Float(32) ya = total(a * q);
+    return Ends { .r0 = held((qq * xr - pq * yr) * k), .g0 = held((qq * xg - pq * yg) * k), .b0 = held((qq * xb - pq * yb) * k), .a0 = held((qq * xa - pq * ya) * k),
+                  .r1 = held((pp * yr - pq * xr) * k), .g1 = held((pp * yg - pq * xg) * k), .b1 = held((pp * yb - pq * xb) * k), .a1 = held((pp * ya - pq * xa) * k) };
+}

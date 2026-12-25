@@ -1,0 +1,374 @@
+// The baker (DESIGN.md §12):
+//
+//     bake FROM TO [android] [slow] [most=2048] [threads=4] [only=props/]
+//
+// turns every source file under FROM into packs under TO, each named by the
+// SHA-256 of its bytes, and writes TO/names: a line for each file with its kind
+// and its packs. TO/done remembers what each file became, by the hash of all it
+// was made from and of the baker itself, so only what changed is baked again.
+//
+// A file whose licence no credits.toml says (credits.resid) is not baked.
+//
+// The game's data are its record types in a file rows.resid, the .json files
+// beside that, and every .toml that is no credits.toml, a scene (rows.resid and
+// scene.resid). They are baked together, or not at all if one is wrong.
+//
+//     bake reader DATA/rows.resid ENGINE > DATA/rows_read.resid
+//
+// writes the functions a game reads those packs with; ENGINE is the way from
+// DATA to Phenom's engine/.
+//
+// A file is decoded in a region that holds no grants: the worst one made to do
+// harm can do is fail.
+import "sha256g.resid";
+import "crypto.resid";
+import "../engine/bytes.resid";
+import "../engine/looks.resid";
+import "../engine/media.resid";
+import "../engine/vorbis.resid";
+import "image.resid";
+import "png.resid";
+import "jpeg.resid";
+import "hdr.resid";
+import "json.resid";
+import "gltf.resid";
+import "ogg.resid";
+import "font.resid";
+import "svg.resid";
+import "astc.resid";
+import "blocks.resid";
+import "mips.resid";
+import "model.resid";
+import "credits.resid";
+import "shape.resid";
+import "reader.resid";
+import "scene.resid";
+
+/// How to bake: for Android, with pains, and how wide a texture may be.
+type How = { Bool android; Bool slow; Int most; };
+/// What a file became: its kind and its packs, the one to load first.
+type Baked = { Str kind; List(List(UInt(8))) packs; };
+
+// ─── Without grants ────────────────────────────────────────────────────
+
+Result(Image, Str) image_read(List(UInt(8)) b) { return if (jpeg_is(b)) { jpeg_read(b) } else { png_read(b) }; }
+// The picture without its fourth number, or its second.
+List(UInt(8)) solid_px(List(UInt(8)) p, Int ways, Int i, ListBuf(UInt(8)) o) {
+    if (i >= p.len()) { return o.finish(); }
+    return solid_px(p, ways, i + 1, if (i % ways == ways - 1) { o } else { o.push(p[i]) });
+}
+Image solid(Image m) { return if (m.ways == 2 || m.ways == 4) { Image { .wide = m.wide, .high = m.high, .ways = m.ways - 1, .px = solid_px(m.px, m.ways, 0, ListBuf()) } } else { m }; }
+List(UInt(8)) copies_packed(List(Image) m, Int from, Int i, Tables t, Packing p, Bool slow, List(UInt(8)) o) { if (i >= m.len()) { return o; } return copies_packed(m, from, i + 1, t, p, slow, o.concat(blocks_of(t, m[i], p, slow))); }
+Int first_fit(List(Image) m, Int most, Int i) { return if (i + 1 >= m.len() || (m[i].wide <= most && m[i].high <= most)) { i } else { first_fit(m, most, i + 1) }; }
+/// `cut`: as mips has it; below 0 the cover means nothing.
+List(UInt(8)) texture_made(Image m0, Holds h, Float cut, How w) {
+    Bool normal = match h { Normals => true, _ => false };
+    Bool colour = match h { Colours => true, Shiny => true, _ => false };
+    Image m = if (cut < 0.0 || normal) { solid(m0) } else { m0 };
+    List(Image) all = mips(light_tables(), m, h, max(cut, 0.0));
+    Int from = first_fit(all, w.most, 0);
+    Packing p = if (w.android) { if (normal) { NormalA } else { ColourA } } else { if (normal) { Normal5 } else { Colour7 } };
+    return texture_bytes(Texture { .wide = all[from].wide, .high = all[from].high, .copies = all.len() - from, .holds = if (normal) { 1 } else { if (colour) { 0 } else { 2 } }, .packing = if (w.android) { 2 } else { if (normal) { 1 } else { 0 } },
+        .bytes = copies_packed(all, from, from, astc_tables(), p, w.slow, []) });
+}
+type Textures = { List(List(UInt(8))) packs; List(UInt(8)) names; Str why; };
+Textures textures_made(List(Want) want, List(List(UInt(8))) files, Int i, How w, Textures o) {
+    if (i >= want.len() || o.why != "") { return o; }
+    Result(Image, Str) r = image_read(files[want[i].image]);
+    return textures_made(want, files, i + 1, w, match r { Err(e) => Textures { .packs = o.packs, .names = o.names, .why = f"its image {want[i].image}: {e}" }, Ok(m) => texture_added(o, texture_made(m, want[i].holds, want[i].cut, w)) });
+}
+Textures texture_added(Textures o, List(UInt(8)) t) { return Textures { .packs = o.packs.concat([t]), .names = o.names.concat(sha256g(t)), .why = "" }; }
+
+Result(Baked, Str) model_baked(Json j, List(UInt(8)) bin, List(List(UInt(8))) beside, How w) {
+    return match gltf_read(j, bin) { Err(e) => Err(e), Ok(m) => match model_made(m) { Err(e) => Err(e), Ok(d) => dressed(d, textures_made(d.wants, images_in(m.images, bin, beside, 0, []), 0, w, Textures { .packs = [], .names = [], .why = "" })) } };
+}
+List(List(UInt(8))) images_in(List(Held) h, List(UInt(8)) bin, List(List(UInt(8))) beside, Int i, List(List(UInt(8))) o) {
+    if (i >= h.len()) { return o; }
+    return images_in(h, bin, beside, i + 1, o.concat([if (h[i].file == "") { bin[h[i].from..h[i].to] } else { if (i < beside.len()) { beside[i] } else { [] } }]));
+}
+Result(Baked, Str) dressed(Made d, Textures t) {
+    if (t.why != "") { return Err(t.why); }
+    List(UInt(8)) l = look_bytes(look_with(d.look, t.names));
+    return match look_read(l) { Err(e) => Err("what was made of it does not read: " + e), Ok(_) => Ok(Baked { .kind = "model", .packs = [l].concat(t.packs) }) };
+}
+Result(Baked, Str) one_pack(Str kind, List(UInt(8)) b) { return Ok(Baked { .kind = kind, .packs = [b] }); }
+Result(Baked, Str) sound_baked(Ogg o) {
+    return match vorbis_open(o.head, o.setup) { Err(e) => Err(e), Ok(v) => match ogg_play(o) { Err(e) => Err(e), Ok(_) => one_pack("sound", voice_bytes(Voice { .ways = v.ways, .rate = v.rate, .length = o.length, .head = o.head, .setup = o.setup, .at = o.at, .b = o.b })) } };
+}
+List(UInt(8)) ones(List(Bool) v, Int i, ListBuf(UInt(8)) o) { if (i >= v.len()) { return o.finish(); } return ones(v, i + 1, o.push((UInt(8))(if (v[i]) { 1 } else { 0 }))); }
+Letters letters_of(Font f) {
+    return Letters { .units = f.units, .up = f.up, .down = f.down, .gap = f.gap, .codes = f.codes, .glyphs = f.glyphs, .moves = f.moves, .first = f.first, .ends = f.ends, .xy = f.xy, .on = ones(f.on, 0, ListBuf()), .pairs = f.pairs, .nearer = f.nearer };
+}
+Drawing drawing_of(Icon c, Int i, Drawing d) {
+    if (i >= c.layers.len()) { return d; }
+    Layer l = c.layers[i];
+    return drawing_of(c, i + 1, Drawing { .frame = d.frame, .layers = d.layers.concat([(Int(32))l.color, (Int(32))(if (l.odd) { 1 } else { 0 }), (Int(32))d.ends.len(), (Int(32))l.ends.len()]), .ends = d.ends.concat(moved_on(l.ends, d.xy.len() / 2, 0, ListBuf())), .xy = d.xy.concat(l.xy) });
+}
+List(Int(32)) moved_on(List(Int(32)) v, Int by, Int i, ListBuf(Int(32)) o) { if (i >= v.len()) { return o.finish(); } return moved_on(v, by, i + 1, o.push((Int(32))((Int)v[i] + by))); }
+Drawing drawing_start(Icon c) { return Drawing { .frame = [(Float(32))c.left, (Float(32))c.top, (Float(32))c.wide, (Float(32))c.high], .layers = [], .ends = [], .xy = [] }; }
+
+// `files`: the file, then what lies beside it as `beside` names them.
+Result(Baked, Str) baked(Str path, List(List(UInt(8))) files, How w) {
+    List(UInt(8)) b = files[0];
+    if (str_ends_with(path, ".gltf")) { return match json_read(b) { Err(e) => Err(e), Ok(j) => model_baked(j, files[1], files[2..files.len()], w) }; }
+    if (glb_is(b)) { return match glb_read(b) { Err(e) => Err(e), Ok(g) => model_baked(g.j, g.bin, [], w) }; }
+    if (ogg_is(b)) { return match ogg_read(b) { Err(e) => Err(e), Ok(o) => sound_baked(o) }; }
+    if (font_is(b)) { return match font_read(b) { Err(e) => Err(e), Ok(f) => one_pack("font", letters_bytes(letters_of(f))) }; }
+    if (hdr_is(b)) { return match hdr_read(b) { Err(e) => Err(e), Ok(m) => one_pack("texture", texture_bytes(Texture { .wide = m.wide, .high = m.high, .copies = 1, .holds = 0, .packing = 3, .bytes = m.px })) }; }
+    if (png_is(b) || jpeg_is(b)) { return match image_read(b) { Err(e) => Err(e), Ok(m) => one_pack("texture", texture_made(m, held_by(path), 0.0, w)) }; }
+    if (str_ends_with(path, ".svg")) { return match svg_read(b) { Err(e) => Err(e), Ok(c) => one_pack("icon", drawing_bytes(drawing_of(c, 0, drawing_start(c)))) }; }
+    return Err("it is of no kind this baker reads");
+}
+/// What a picture on its own holds is told by its name, as artists write it.
+Holds held_by(Str path) {
+    Str p = str_slice(path, 0, dot(path, str_len(path)));
+    if (str_ends_with(p, "_normal") || str_ends_with(p, "_nor") || str_ends_with(p, "_nor_gl") || str_ends_with(p, "_n")) { return Normals; }
+    if (str_ends_with(p, "_orm") || str_ends_with(p, "_arm") || str_ends_with(p, "_rough") || str_ends_with(p, "_roughness") || str_ends_with(p, "_ao") || str_ends_with(p, "_metal") || str_ends_with(p, "_mask") || str_ends_with(p, "_height") || str_ends_with(p, "_disp")) { return Numbers; }
+    return Colours;
+}
+Int dot(Str s, Int i) { if (i <= 0) { return str_len(s); } if (str_char_at(s, i - 1) == 46) { return i - 1; } return dot(s, i - 1); }
+
+// The files a .gltf needs beside it: its buffer ("" for none), then its images
+// ("" for one in the buffer).
+Result(List(Str), Str) needs_of(List(UInt(8)) b) {
+    return match json_read(b) { Err(e) => Err(e), Ok(j) => match gltf_buffer(j) { Err(e) => Err(e), Ok(n) => Ok([n].concat(uris(j, json_items(j, json_get(j, 0, "images")), 0, []))) } };
+}
+List(Str) uris(Json j, List(Int) is, Int i, List(Str) o) {
+    if (i >= is.len()) { return o; }
+    Str u = json_str(j, json_get(j, is[i], "uri"));
+    return uris(j, is, i + 1, o.concat([if (gltf_beside(u)) { u } else { "" }]));
+}
+
+// ─── Files ─────────────────────────────────────────────────────────────
+
+Bool source(Str f) {
+    return str_ends_with(f, ".glb") || str_ends_with(f, ".gltf") || str_ends_with(f, ".png") || str_ends_with(f, ".jpg") || str_ends_with(f, ".jpeg") || str_ends_with(f, ".hdr") || str_ends_with(f, ".ogg") || str_ends_with(f, ".ttf") || str_ends_with(f, ".svg") || str_ends_with(f, ".json") || str_ends_with(f, ".toml") || types_file(f);
+}
+@requires(filesystem(readonly))
+List(Str) walk(Str root, List(Str) dirs, Int i, List(Str) o) {
+    if (i >= dirs.len()) { return o; }
+    Found f = sorted_out(root, dirs[i], sort(filesystem.list_dir(root + dirs[i])), 0, dirs, o);
+    return walk(root, f.dirs, i + 1, f.files);
+}
+type Found = { List(Str) dirs; List(Str) files; };
+/// The credits in the files credits.toml, each read without grants.
+@requires(filesystem(readonly))
+Credits credits_in(Str root, List(Str) files, Int i, Credits o) {
+    if (i >= files.len()) { return o; }
+    Str dir = str_slice(files[i], 0, slash(files[i], str_len(files[i])));
+    if (files[i] != dir + "credits.toml") { return credits_in(root, files, i + 1, o); }
+    List(Str) from_all = assets(files, 0, []);
+    Str text = filesystem.read_all(root + files[i]);
+    Result(Credits, RegionError) r = spawn () { return credits_read(dir, text, from_all); };
+    return credits_in(root, files, i + 1, match r { Err(e) => Credits { .all = o.all, .wrong = o.wrong.concat([files[i] + ": " + e.message]) }, Ok(c) => Credits { .all = o.all.concat(c.all), .wrong = o.wrong.concat(c.wrong) } });
+}
+Bool types_file(Str f) { return str_ends_with("/" + f, "/rows.resid"); }
+List(Str) assets(List(Str) f, Int i, List(Str) o) { if (i >= f.len()) { return o; } return assets(f, i + 1, if (str_ends_with(f[i], ".toml") || str_ends_with(f[i], ".json") || types_file(f[i])) { o } else { o.concat([f[i]]) }); }
+@requires(filesystem(readonly))
+Found sorted_out(Str root, Str dir, List(Str) names, Int i, List(Str) dirs, List(Str) files) {
+    if (i >= names.len()) { return Found { .dirs = dirs, .files = files }; }
+    Str p = dir + names[i];
+    if (str_starts_with(names[i], ".")) { return sorted_out(root, dir, names, i + 1, dirs, files); }
+    if (filesystem.is_dir(root + p)) { return sorted_out(root, dir, names, i + 1, dirs.concat([p + "/"]), files); }
+    return sorted_out(root, dir, names, i + 1, dirs, if (source(p)) { files.concat([p]) } else { files });
+}
+Int slash(Str s, Int i) { if (i <= 0 || str_char_at(s, i - 1) == 47) { return i; } return slash(s, i - 1); }
+
+Str hexd(Int v) { return str_slice("0123456789abcdef", v, v + 1); }
+Str hexes(List(UInt(8)) b, Int i, StrBuf o) { if (i >= b.len()) { return o.finish(); } return hexes(b, i + 1, o.push(hexd((Int)b[i] >> 4) + hexd((Int)b[i] & 15))); }
+List(UInt(8)) str_u8(Str s, Int i, ListBuf(UInt(8)) o) { if (i >= str_len(s)) { return o.finish(); } Int c = str_char_at(s, i); return str_u8(s, i + 1, o.push((UInt(8))(c & 255)).push((UInt(8))((c >> 8) & 255)).push((UInt(8))(c >> 16))); }
+ListBuf(UInt(8)) hashes(List(List(UInt(8))) f, Int i, ListBuf(UInt(8)) o) { if (i >= f.len()) { return o; } return hashes(f, i + 1, put_all(o, sha256g(f[i]), 0)); }
+ListBuf(UInt(8)) put_all(ListBuf(UInt(8)) o, List(UInt(8)) b, Int i) { if (i >= b.len()) { return o; } return put_all(o.push(b[i]), b, i + 1); }
+
+/// Everything a worker needs to know.
+type Job = { Str from; Str to; How w; List(UInt(8)) self; Int threads; List(Credit) credits; };
+@requires(filesystem(readonly))
+List(List(UInt(8))) all_read(Str dir, List(Str) names, Int i, List(List(UInt(8))) o) { if (i >= names.len()) { return o; } return all_read(dir, names, i + 1, o.concat([if (names[i] == "") { [] } else { filesystem.read_bytes_u8(dir + names[i]) }])); }
+
+@requires(filesystem(readonly))
+Str absent(Str dir, List(Str) names, Int i) { if (i >= names.len()) { return ""; } if (names[i] != "" && !filesystem.exists(dir + names[i])) { return names[i]; } return absent(dir, names, i + 1); }
+
+Str key_of(Job j, Str path, List(List(UInt(8))) files) {
+    // the name counts, as it tells what a picture holds
+    Str how = (if (j.w.android) { "android " } else { "pc " }) + (if (j.w.slow) { "slow " } else { "fast " }) + f"{j.w.most} {path}";
+    return hexes(sha256g(hashes(files, 0, put_all(put_all(ListBuf(), j.self, 0), sha256g(str_u8(how, 0, ListBuf())), 0)).finish()), 0, StrBuf());
+}
+@requires(filesystem)
+Str written(Job j, Int me, List(List(UInt(8))) packs, Int i, Str names) {
+    if (i >= packs.len()) { return names; }
+    Str h = hexes(sha256g(packs[i]), 0, StrBuf());
+    Str p = j.to + h;
+    Str tmp = j.to + f"new.{me}";
+    if (!filesystem.exists(p) && (!filesystem.write_bytes(tmp, packs[i]) || !filesystem.rename(tmp, p))) { return ""; }
+    return written(j, me, packs, i + 1, names + " " + h);
+}
+@requires(filesystem)
+Str finished(Job j, Int me, Str key, Baked b) {
+    Str names = written(j, me, b.packs, 0, "");
+    if (names == "") { return "refused: its packs cannot be written"; }
+    Str line = b.kind + names;
+    return if (filesystem.write_all(j.to + "done/" + key, line)) { line } else { "refused: its packs cannot be written" };
+}
+@requires(filesystem(readonly))
+Bool all_there(Str to, Str line, Int i) {
+    // a kind, then names of 64 letters
+    if (i >= str_len(line)) { return true; }
+    if (!filesystem.exists(to + str_slice(line, i + 1, i + 65))) { return false; }
+    return all_there(to, line, i + 65);
+}
+Int blank(Str s, Int i) { return if (i >= str_len(s) || str_char_at(s, i) == 32) { i } else { blank(s, i + 1) }; }
+
+@requires(filesystem)
+Str bake_one(Job j, Int me, Str path) {
+    List(UInt(8)) b = filesystem.read_bytes_u8(j.from + path);
+    Result(Result(List(Str), Str), RegionError) n = spawn () { return beside_of(path, b); };
+    Result(List(Str), Str) n1 = match n { Err(e) => Err(e.message), Ok(r) => r };
+    Str dir = j.from + str_slice(path, 0, slash(path, str_len(path)));
+    Str gone = match n1 { Err(_) => "", Ok(names) => absent(dir, names, 0) };
+    if (gone != "") { return "refused: it needs " + gone + ", which is not there"; }
+    return match n1 { Err(e) => "refused: " + e, Ok(names) => bake_with(j, me, path, [b].concat(all_read(dir, names, 0, []))) };
+}
+Result(List(Str), Str) beside_of(Str path, List(UInt(8)) b) {
+    List(Str) none = [];
+    if (str_ends_with(path, ".gltf")) { return needs_of(b); }
+    return Ok(none);
+}
+@requires(filesystem)
+Str bake_with(Job j, Int me, Str path, List(List(UInt(8))) files) {
+    Str key = key_of(j, path, files);
+    Str was = if (filesystem.exists(j.to + "done/" + key)) { filesystem.read_all(j.to + "done/" + key) } else { "" };
+    if (was != "" && all_there(j.to, was, blank(was, 0))) { return was; }
+    How w = j.w;
+    Result(Result(Baked, Str), RegionError) r = spawn () { return baked(path, files, w); };
+    return match r { Err(e) => "refused: " + e.message, Ok(x) => match x { Err(e) => "refused: " + e, Ok(k) => finished(j, me, key, k) } };
+}
+@requires(filesystem)
+List(Str) worker(Job j, Int me, List(Int) order, List(Str) files, Int i, List(Str) o) {
+    if (i >= order.len()) { return o; }
+    Str p = files[order[i] & 4294967295];
+    return worker(j, me, order, files, i + j.threads, o.concat([p + "\t" + (if (credited(j.credits, p, 0)) { bake_one(j, me, p) } else { "refused: no credits.toml says whose it is" })]));
+}
+@requires(filesystem)
+List(Str) workers(Job j, Int me, List(Int) order, List(Str) files) {
+    if (me + 1 >= j.threads) { return worker(j, me, order, files, me, []); }
+    Result(List(Str), RegionError) r = spawn (filesystem) { return worker(j, me, order, files, me, []); };
+    List(Str) rest = workers(j, me + 1, order, files);
+    return rest.concat(match r { Ok(l) => l, Err(e) => ["\trefused: a worker failed: " + e.message] });
+}
+
+// The largest first, so that the last to end are small.
+@requires(filesystem(readonly))
+List(Int) by_size(Str from, List(Str) files, Int i, ListBuf(Int) o) { if (i >= files.len()) { return o.finish(); } return by_size(from, files, i + 1, o.push((1073741823 - min(1073741823, max(0, filesystem.size(from + files[i])))) << 32 | i)); }
+List(Str) only(List(Str) f, Str start, Int i, List(Str) o) { if (i >= f.len()) { return o; } return only(f, start, i + 1, if (str_starts_with(f[i], start)) { o.concat([f[i]]) } else { o }); }
+Bool refused(Str line) { return str_contains(line, "\trefused: "); }
+@requires(terminal)
+Int told(List(Str) l, Int i, Int bad) { if (i >= l.len()) { return bad; } if (refused(l[i])) { println(l[i]); return told(l, i + 1, bad + 1); } return told(l, i + 1, bad); }
+Str joined(List(Str) l, Int i, StrBuf o) { if (i >= l.len()) { return o.finish(); } return joined(l, i + 1, if (refused(l[i])) { o } else { o.push(l[i] + "\n") }); }
+Str with_slash(Str d) { return if (str_ends_with(d, "/")) { d } else { d + "/" }; }
+
+@requires(terminal)
+Int said(List(Str) l, Int i) { if (i >= l.len()) { return i; } println(l[i]); return said(l, i + 1); }
+
+// The credits of all that was asked for, each once, as the credits screen shows them.
+List(Credit) used(List(Credit) c, List(Str) files, Int i, List(Credit) o) {
+    if (i >= c.len()) { return o; }
+    return used(c, files, i + 1, if (c[i].licence != "own" && some_of(c[i].files, files, 0)) { o.concat([c[i]]) } else { o });
+}
+Bool some_of(List(Str) p, List(Str) files, Int i) { if (i >= p.len()) { return false; } if (some_file(files, p[i], 0)) { return true; } return some_of(p, files, i + 1); }
+Works works_of(List(Credit) c, Int i, Works o) {
+    if (i >= c.len()) { return o; }
+    return works_of(c, i + 1, Works { .part = o.part.concat([c[i].part]), .title = o.title.concat([c[i].title]), .by = o.by.concat([c[i].by]), .licence = o.licence.concat([c[i].licence]), .from = o.from.concat([c[i].from]), .changed = o.changed.concat([c[i].changed]) });
+}
+@requires(filesystem)
+Str credits_line(Job j, List(Str) files) {
+    Str h = written(j, 0, [works_bytes(works_of(used(j.credits, files, 0, []), 0, Works { .part = [], .title = [], .by = [], .licence = [], .from = [], .changed = [] }))], 0, "");
+    return if (h == "") { "credits.toml\trefused: the credits cannot be written" } else { "credits.toml\tcredits" + h };
+}
+
+// ─── Tables and scenes ─────────────────────────────────────────────────
+
+/// The lines for the list of names, and what is wrong.
+type Told2 = { List(Str) lines; List(Str) wrong; };
+List(Str) typed_by(List(Str) f, Int i, List(Str) o) { if (i >= f.len()) { return o; } return typed_by(f, i + 1, if (types_file(f[i])) { o.concat([f[i]]) } else { o }); }
+// The tables beside the types in `dir`, and the scenes wherever they are.
+List(Str) of_data(List(Str) f, Str dir, Int i, List(Str) o) {
+    if (i >= f.len()) { return o; }
+    Bool table = str_ends_with(f[i], ".json") && str_slice(f[i], 0, slash(f[i], str_len(f[i]))) == dir;
+    Bool scene = str_ends_with(f[i], ".toml") && !str_ends_with("/" + f[i], "/credits.toml");
+    return of_data(f, dir, i + 1, if (table || scene) { o.concat([f[i]]) } else { o });
+}
+@requires(filesystem)
+Told2 data_baked(Job j, List(Str) all, Str start) {
+    List(Str) types = typed_by(all, 0, []);
+    Str t = if (types.len() == 0) { "" } else { types[0] };
+    List(Str) files = of_data(all, if (t == "") { "?" } else { str_slice(t, 0, slash(t, str_len(t))) }, 0, []);
+    if (types.len() == 0 && files.len() == 0 || only(files.concat(types), start, 0, []).len() == 0) { return Told2 { .lines = [], .wrong = [] }; }
+    if (types.len() == 0) { return Told2 { .lines = [], .wrong = [f"{files[0]}: no rows.resid says what a scene holds"] }; }
+    if (types.len() > 1) { return Told2 { .lines = [], .wrong = [f"{types[1]}: {t} says already what the tables are"] }; }
+    List(Str) others = assets(all, 0, []);
+    List(List(UInt(8))) b = all_read(j.from, [t].concat(files), 0, []);
+    Str key = key_of(j, "data\n" + str_join(files, "\n") + "\n\n" + str_join(others, "\n"), b);
+    Str was = if (filesystem.exists(j.to + "done/" + key)) { filesystem.read_all(j.to + "done/" + key) } else { "" };
+    if (was != "" && packs_there(j.to, str_split(was, "\n"), 0)) { return Told2 { .lines = str_split(was, "\n"), .wrong = [] }; }
+    Result(Data, RegionError) r = spawn () { return data_made(t, b[0], files, b[1..b.len()], others); };
+    return match r { Err(e) => Told2 { .lines = [], .wrong = [f"{t}: {e.message}"] }, Ok(d) => if (d.wrong.len() > 0) { Told2 { .lines = [], .wrong = d.wrong } } else { data_written(j, key, d, 0, []) } };
+}
+@requires(filesystem)
+Told2 data_written(Job j, Str key, Data d, Int i, List(Str) o) {
+    if (i >= d.packs.len()) { return Told2 { .lines = o, .wrong = if (filesystem.write_all(j.to + "done/" + key, str_join(o, "\n"))) { [] } else { ["the packs of the tables cannot be written"] } }; }
+    Str h = written(j, 0, [d.packs[i]], 0, "");
+    if (h == "") { return Told2 { .lines = [], .wrong = ["the packs of the tables cannot be written"] }; }
+    return data_written(j, key, d, i + 1, o.concat([d.names[i] + (if (i == 0) { "\ttables" } else { "\tscene" }) + h]));
+}
+@requires(filesystem(readonly))
+Bool packs_there(Str to, List(Str) l, Int i) { if (i >= l.len()) { return true; } if (str_len(l[i]) < 65 || !filesystem.exists(to + str_slice(l[i], str_len(l[i]) - 64, str_len(l[i])))) { return false; } return packs_there(to, l, i + 1); }
+
+@requires(args, filesystem(readonly), terminal)
+Int reader_written() {
+    Str f = args.get(2);
+    Str name = str_slice(f, slash(f, str_len(f)), str_len(f));
+    return match shapes_read(f, filesystem.read_all(f)) { Err(e) => fail(e), Ok(d) => if (decl_at(d, "Rows", 0) < 0) { fail(f"{f}: there is no record Rows") } else { if (scene_unfit(f, d) != "") { fail(scene_unfit(f, d)) } else { shown(reader_of(d, name, args.get(3))) } } };
+}
+@requires(terminal)
+Int shown(Str s) { print(s); return 0; }
+
+@requires(args)
+Str option(Str name, Int i) {
+    Str a = args.get(i);
+    if (a == "") { return ""; }
+    if (a == name) { return "yes"; }
+    if (str_starts_with(a, name + "=")) { return str_slice(a, str_len(name) + 1, str_len(a)); }
+    return option(name, i + 1);
+}
+Int whole_number(Str s, Int i, Int o) { if (i >= str_len(s)) { return o; } Int c = str_char_at(s, i) - 48; if (c < 0 || c > 9 || o > 100000000) { return 0; } return whole_number(s, i + 1, o * 10 + c); }
+@requires(terminal)
+Int fail(Str s) { println(s); return 2; }
+
+@requires(args, filesystem, terminal)
+Int main() {
+    if (args.get(2) == "") { return fail("bake FROM TO [android] [slow] [most=2048] [threads=4] [only=props/]"); }
+    if (args.get(1) == "reader" && args.get(3) != "") { return reader_written(); }
+    Str from = with_slash(args.get(1));
+    Str to = with_slash(args.get(2));
+    Bool _a = filesystem.create_dir(to);
+    Bool _b = filesystem.create_dir(to + "done");
+    if (!filesystem.is_dir(from) || !filesystem.is_dir(to + "done")) { return fail("no such folder, or none can be made"); }
+    Str m = option("most", 3);
+    Str t = option("threads", 3);
+    How w = How { .android = option("android", 3) != "", .slow = option("slow", 3) != "", .most = if (m == "") { 16384 } else { max(1, whole_number(m, 0, 0)) } };
+    List(Str) all = walk(from, [""], 0, []);
+    Credits c = credits_in(from, all, 0, Credits { .all = [], .wrong = [] });
+    List(Str) files = only(assets(all, 0, []), option("only", 3), 0, []);
+    List(Int) order = sort(by_size(from, files, 0, ListBuf()));
+    Job j = Job { .from = from, .to = to, .w = w, .self = filesystem_self(), .threads = if (t == "") { 4 } else { clamp(whole_number(t, 0, 0), 1, 64) }, .credits = c.all };
+    Told2 d = data_baked(j, all, option("only", 3));
+    List(Str) lines = sort(workers(j, 0, order, files).concat([credits_line(j, files)]).concat(d.lines));
+    List(Str) wrong = c.wrong.concat(d.wrong);
+    Int bad = told(lines, 0, 0) + said(wrong, 0);
+    if (!filesystem.write_all(to + "names", joined(lines, 0, StrBuf()))) { return fail("the list of names cannot be written"); }
+    println(f"{lines.len() - 1 - (bad - wrong.len())} baked, {bad} refused");
+    return if (bad > 0) { 1 } else { 0 };
+}
+// This program: another baker may bake otherwise.
+@requires(filesystem(readonly))
+List(UInt(8)) filesystem_self() { return bytes_u8(filesystem.sha256("/proc/self/exe")); }

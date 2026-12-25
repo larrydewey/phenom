@@ -1,0 +1,14 @@
+[credits]
+part = "Models"
+
+[whole]
+files = ["whole.*", "pics/*"]
+licence = "own"
+
+[rest]
+files = ["*.ttf", "*.svg", "*.hdr", "*.jpg", "*.ogg"]
+title = "Few of “each”"
+by = "No One"
+licence = "CC-BY-4.0"
+from = "https://example.org/few"
+changed = "cut short"

@@ -1,0 +1,209 @@
+// JSON (RFC 8259) as a flat list of nodes, for files of some megabytes:
+// nothing is copied until it is asked for. Reading is total.
+
+/// Each value is a node: what it is, where its text begins and ends (a
+/// string's without its quotes), and the node after all it holds. A member of
+/// an object is two nodes, its name and its value. Node 0 is the whole.
+pub type Json = { List(UInt(8)) b; List(Int(32)) kind; List(Int(32)) at; List(Int(32)) end; List(Int(32)) next; };
+
+pub Int json_object() { return 1; }
+pub Int json_list() { return 2; }
+pub Int json_text() { return 3; }
+pub Int json_number() { return 4; }
+pub Int json_true() { return 5; }
+pub Int json_false() { return 6; }
+pub Int json_null() { return 7; }
+
+Int deepest() { return 64; }
+
+Bool hexes(List(UInt(8)) b, Int at, Int n) {
+    if (n <= 0) { return true; }
+    if (at >= b.len()) { return false; }
+    Int c = (Int)b[at];
+    if ((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)) { return hexes(b, at + 1, n - 1); } return false;
+}
+// Where the string from `i` ends, or -1.
+Int text_end(List(UInt(8)) b, Int i) {
+    if (i >= b.len()) { return -1; }
+    Int c = (Int)b[i];
+    if (c == 34) { return i; }
+    if (c < 32) { return -1; }
+    if (c != 92) { return text_end(b, i + 1); }
+    if (i + 1 >= b.len()) { return -1; }
+    Int e = (Int)b[i + 1];
+    if (e == 117) { if (hexes(b, i + 2, 4)) { return text_end(b, i + 6); } return -1; }
+    if (e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116) { return text_end(b, i + 2); } return -1;
+}
+
+Int digits(List(UInt(8)) b, Int i) { if (i < b.len() && (Int)b[i] >= 48 && (Int)b[i] <= 57) { return digits(b, i + 1); } return i; }
+Int is_at(List(UInt(8)) b, Int i) { return if (i < b.len()) { (Int)b[i] } else { -1 }; }
+// Where the number from `i` ends, or -1.
+Int number_end(List(UInt(8)) b, Int i) {
+    Int s = if (is_at(b, i) == 45) { i + 1 } else { i };
+    Int w = digits(b, s);
+    if (w == s || (is_at(b, s) == 48 && w > s + 1)) { return -1; }
+    Int f = if (is_at(b, w) == 46) { digits(b, w + 1) } else { w };
+    if (f == w + 1) { return -1; }
+    Int e = is_at(b, f);
+    if (e != 101 && e != 69) { return f; }
+    Int sign = is_at(b, f + 1);
+    Int from = if (sign == 43 || sign == 45) { f + 2 } else { f + 1 };
+    Int x = digits(b, from);
+    return if (x == from) { -1 } else { x };
+}
+Bool spells(List(UInt(8)) b, Int at, Int stop, Str s, Int i) {
+    if (i >= str_len(s)) { return true; }
+    if (at + i >= stop) { return false; }
+    if ((Int)b[at + i] != str_char_at(s, i)) { return false; } return spells(b, at, stop, s, i + 1);
+}
+
+type Parsed = { Json j; Str why; };
+Parsed wrong(List(UInt(8)) b, Int i) { return Parsed { .j = Json { .b = [], .kind = [], .at = [], .end = [], .next = [] }, .why = if (i >= b.len()) { "it is cut" } else { f"byte {i} fits nothing" } }; }
+
+// What may come next: 0 a value, 1 what follows a value, 2 a name or the
+// object's end, 3 a value or the list's end, 4 a name. `open` holds the
+// containers around, `d` of them.
+Parsed parse(List(UInt(8)) b, Int i, Int mode, List(Int) open, Int d, List(Int(32)) kind, List(Int(32)) at, List(Int(32)) end, List(Int(32)) next) {
+    Int c = is_at(b, i);
+    if (c == 32 || c == 10 || c == 13 || c == 9) { return parse(b, i + 1, mode, open, d, kind, at, end, next); }
+    if (mode == 1) {
+        if (d == 0) { return if (i >= b.len()) { Parsed { .j = Json { .b = b, .kind = kind, .at = at, .end = end, .next = next }, .why = "" } } else { wrong(b, i) }; }
+        Int o = open[d - 1];
+        Bool object = (Int)kind[o] == 1;
+        if (c == 44) { return parse(b, i + 1, if (object) { 4 } else { 0 }, open, d, kind, at, end, next); }
+        if (c == (if (object) { 125 } else { 93 })) { return parse(b, i + 1, 1, open, d - 1, kind, at, end.with(o, (Int(32))(i + 1)), next.with(o, (Int(32))kind.len())); }
+        return wrong(b, i);
+    }
+    if ((mode == 2 && c == 125) || (mode == 3 && c == 93)) { return parse(b, i + 1, 1, open, d - 1, kind, at, end.with(open[d - 1], (Int(32))(i + 1)), next.with(open[d - 1], (Int(32))kind.len())); }
+    Int n = kind.len();
+    if (mode == 2 || mode == 4) {
+        if (c != 34) { return wrong(b, i); }
+        Int e = text_end(b, i + 1);
+        Int colon = if (e < 0) { -1 } else { past_space(b, e + 1) };
+        if (e < 0 || is_at(b, colon) != 58) { return wrong(b, if (e < 0) { i } else { colon }); }
+        return parse(b, colon + 1, 0, open, d, kind.concat([(Int(32))3]), at.concat([(Int(32))(i + 1)]), end.concat([(Int(32))e]), next.concat([(Int(32))(n + 1)]));
+    }
+    if (c == 123 || c == 91) {
+        if (d >= deepest()) { return Parsed { .j = Json { .b = [], .kind = [], .at = [], .end = [], .next = [] }, .why = "it is nested too deep" }; }
+        return parse(b, i + 1, if (c == 123) { 2 } else { 3 }, open.with(d, n), d + 1, kind.concat([(Int(32))(if (c == 123) { 1 } else { 2 })]), at.concat([(Int(32))i]), end.concat([(Int(32))0]), next.concat([(Int(32))0]));
+    }
+    Int k = if (c == 34) { 3 } else { if (c == 116) { 5 } else { if (c == 102) { 6 } else { if (c == 110) { 7 } else { 4 } } } };
+    Int e = if (k == 3) { text_end(b, i + 1) } else { if (k == 4) { number_end(b, i) } else { word_end(b, i, if (k == 5) { "true" } else { if (k == 6) { "false" } else { "null" } }) } };
+    if (e < 0) { return wrong(b, i); }
+    return parse(b, if (k == 3) { e + 1 } else { e }, 1, open, d, kind.concat([(Int(32))k]), at.concat([(Int(32))(if (k == 3) { i + 1 } else { i })]), end.concat([(Int(32))e]), next.concat([(Int(32))(n + 1)]));
+}
+Int word_end(List(UInt(8)) b, Int i, Str w) { return if (spells(b, i, b.len(), w, 0)) { i + str_len(w) } else { -1 }; }
+Int past_space(List(UInt(8)) b, Int i) { Int c = is_at(b, i); if (c == 32 || c == 10 || c == 13 || c == 9) { return past_space(b, i + 1); } return i; }
+
+/// The JSON in these bytes, or why there is none.
+pub Result(Json, Str) json_read(List(UInt(8)) b) {
+    if (b.len() > 268435456) { return Err("it is longer than 256 MB"); }
+    List(Int) none = [];
+    Parsed p = parse(b, 0, 0, none.grow(deepest(), 0), 0, [], [], [], []);
+    return if (p.why == "") { Ok(p.j) } else { Err(p.why) };
+}
+
+// ─── Asking ────────────────────────────────────────────────────────────
+
+/// What node n is; 0 for no node.
+pub Int json_kind(Json j, Int n) { return if (n < 0) { 0 } else { (Int)j.kind[n] }; }
+
+Int member(Json j, Int n, Int stop, Str name) {
+    if (n >= stop) { return -1; }
+    if ((Int)j.end[n] - (Int)j.at[n] == str_len(name) && spells(j.b, (Int)j.at[n], (Int)j.end[n], name, 0)) { return n + 1; }
+    return member(j, (Int)j.next[n + 1], stop, name);
+}
+/// The value under this name (of plain letters) in object n: the first, if
+/// there are two. -1: there is none, or n is no object.
+pub Int json_get(Json j, Int n, Str name) { return if (json_kind(j, n) != 1) { -1 } else { member(j, n + 1, (Int)j.next[n], name) }; }
+
+List(Int) each(Json j, Int n, Int stop, Int by, ListBuf(Int) o) { if (n >= stop) { return o.finish(); } return each(j, if (by == 1) { (Int)j.next[n] } else { (Int)j.next[n + 1] }, stop, by, o.push(n)); }
+/// The values in list n, or the names in object n; none in anything else.
+pub List(Int) json_items(Json j, Int n) {
+    Int k = json_kind(j, n);
+    return if (k == 1 || k == 2) { each(j, n + 1, (Int)j.next[n], if (k == 2) { 1 } else { 2 }, ListBuf()) } else { [] };
+}
+
+/// Whether node n is this text of plain letters.
+pub Bool json_says(Json j, Int n, Str s) { return json_kind(j, n) == 3 && (Int)j.end[n] - (Int)j.at[n] == str_len(s) && spells(j.b, (Int)j.at[n], (Int)j.end[n], s, 0); }
+
+Int hex(Int c) { return if (c <= 57) { c - 48 } else { (c & 15) + 9 }; }
+Int four(List(UInt(8)) b, Int at) { return (hex((Int)b[at]) << 12) | (hex((Int)b[at + 1]) << 8) | (hex((Int)b[at + 2]) << 4) | hex((Int)b[at + 3]); }
+Int follows(List(UInt(8)) b, Int at, Int stop) { return if (at < stop && ((Int)b[at] >> 6) == 2) { (Int)b[at] & 63 } else { -1 }; }
+StrBuf letter(StrBuf o, Int c) { return o.push(str_from_code(if (c == 0 || c > 1114111 || (c >= 55296 && c < 57344)) { 65533 } else { c })); }
+// What is no text (bad UTF-8, half a pair, a zero) comes out as U+FFFD.
+Str text(List(UInt(8)) b, Int i, Int stop, StrBuf o) {
+    if (i >= stop) { return o.finish(); }
+    Int c = (Int)b[i];
+    if (c == 92) {
+        Int e = (Int)b[i + 1];
+        if (e != 117) { return text(b, i + 2, stop, letter(o, if (e == 110) { 10 } else { if (e == 116) { 9 } else { if (e == 114) { 13 } else { if (e == 98) { 8 } else { if (e == 102) { 12 } else { e } } } } })); }
+        Int u = four(b, i + 2);
+        Bool pair = u >= 55296 && u < 56320 && i + 12 <= stop && (Int)b[i + 6] == 92 && (Int)b[i + 7] == 117;
+        Int l = if (pair) { four(b, i + 8) } else { 0 };
+        if (l >= 56320 && l < 57344) { return text(b, i + 12, stop, letter(o, 65536 + ((u - 55296) << 10) + l - 56320)); }
+        return text(b, i + 6, stop, letter(o, u));
+    }
+    if (c < 128) { return text(b, i + 1, stop, letter(o, c)); }
+    Int n = if (c >= 194 && c < 224) { 1 } else { if (c >= 224 && c < 240) { 2 } else { if (c >= 240 && c < 245) { 3 } else { 0 } } };
+    Int f1 = if (n >= 1) { follows(b, i + 1, stop) } else { -1 };
+    Int f2 = if (n >= 2) { follows(b, i + 2, stop) } else { 0 };
+    Int f3 = if (n >= 3) { follows(b, i + 3, stop) } else { 0 };
+    if (f1 < 0 || f2 < 0 || f3 < 0) { return text(b, i + 1, stop, letter(o, 0)); }
+    Int v = if (n == 1) { ((c & 31) << 6) | f1 } else { if (n == 2) { ((c & 15) << 12) | (f1 << 6) | f2 } else { ((c & 7) << 18) | (f1 << 12) | (f2 << 6) | f3 } };
+    Bool longer = (n == 2 && v < 2048) || (n == 3 && v < 65536);
+    if (longer) { return text(b, i + 1, stop, letter(o, 0)); } return text(b, i + 1 + n, stop, letter(o, v));
+}
+/// Node n as text; "" if it is none.
+pub Str json_str(Json j, Int n) { return if (json_kind(j, n) != 3) { "" } else { text(j.b, (Int)j.at[n], (Int)j.end[n], StrBuf()) }; }
+
+Str letters(List(UInt(8)) b, Int i, Int stop, StrBuf o) { if (i >= stop) { return o.finish(); } return letters(b, i + 1, stop, o.push(str_from_code((Int)b[i]))); }
+/// Node n as a number, or `none` if it is no number a float can hold.
+pub Float json_float(Json j, Int n, Float none) {
+    if (json_kind(j, n) != 4 || (Int)j.end[n] - (Int)j.at[n] > 400) { return none; }
+    Float v = str_parse_float(letters(j.b, (Int)j.at[n], (Int)j.end[n], StrBuf()));
+    return if (v - v == 0.0) { v } else { none };
+}
+Int whole(List(UInt(8)) b, Int i, Int stop, Int v) { if (i >= stop) { return v; } return whole(b, i + 1, stop, v * 10 + (Int)b[i] - 48); }
+/// Node n as a whole number from 0 to 2^53, however it is written: `none` if
+/// there is no node, -2 if it is anything else.
+pub Int json_int(Json j, Int n, Int none) {
+    if (n < 0) { return none; }
+    if (json_kind(j, n) != 4) { return -2; }
+    Int at = (Int)j.at[n];
+    Int stop = (Int)j.end[n];
+    if (stop - at < 16 && digits(j.b, at) == stop) { return whole(j.b, at, stop, 0); }
+    Float v = json_float(j, n, -1.0);
+    if (!(v >= 0.0 && v <= 9007199254740992.0)) { return -2; }
+    Int w = (Int)v;
+    return if ((Float)w == v) { w } else { -2 };
+}
+
+List(UInt(8)) said(Str s, Int i, ListBuf(UInt(8)) o) { if (i >= str_len(s)) { return o.finish(); } return said(s, i + 1, o.push((UInt(8))str_char_at(s, i))); }
+Str tried(Str s) {
+    return match json_read(said(s, 0, ListBuf())) {
+        Err(e) => e,
+        Ok(j) => f"{json_int(j, json_get(j, 0, "a"), -1)} {json_items(j, json_get(j, 0, "b")).len()} {json_float(j, json_get(j, 0, "c"), 9.0)} {json_str(j, json_get(j, 0, "d"))}"
+    };
+}
+
+test "values are found" {
+    expect(tried("{\"a\": 12, \"b\": [1, [2, {\"a\": 7}], {}], \"c\": -2.5e1, \"d\": \"x\\u00e9\\ud83d\\ude00\\n\"}")).toEqual("12 3 -25 xé😀\n");
+    expect(tried(" {} ")).toEqual("-1 0 9 ");
+    expect(tried("{\"a\":1.0e2,\"c\":1e999,\"a\":3,\"d\":\"\\ud83d\"}")).toEqual("100 0 9 " + str_from_code(65533));
+    expect(tried("{\"a\":-1,\"c\":0}")).toEqual("-2 0 0 ");
+    expect(tried("[[],{\"a\":1}]")).toEqual("-1 0 9 ");
+}
+test "what is no JSON is refused" {
+    expect(tried("")).toEqual("it is cut");
+    expect(tried("{\"a\":1")).toEqual("it is cut");
+    expect(tried("{\"a\" 1}")).toEqual("byte 5 fits nothing");
+    expect(tried("[1,]")).toEqual("byte 3 fits nothing");
+    expect(tried("[01]")).toEqual("byte 1 fits nothing");
+    expect(tried("[1.]")).toEqual("byte 1 fits nothing");
+    expect(tried("{} x")).toEqual("byte 3 fits nothing");
+    expect(tried("[1}")).toEqual("byte 2 fits nothing");
+    expect(tried("[\"\\x\"]")).toEqual("byte 1 fits nothing");
+    expect(tried("[tru]")).toEqual("byte 1 fits nothing");
+    expect(tried(str_repeat("[", 65))).toEqual("it is nested too deep");
+}

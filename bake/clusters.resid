@@ -1,0 +1,232 @@
+// A surface in clusters of at most 124 triangles, and coarser ones that may
+// stand in for groups of them, so that the GPU picks how fine each spot is.
+//
+// Groups of about eight neighbours are thinned to half their triangles and cut
+// into clusters again, and those are grouped anew, until nothing gets coarser.
+// Where a group meets others its points stay as they are, so any choice that
+// follows the rule below fits together without cracks. No level makes new
+// corners: each uses some of the surface's own, so whatever moves a corner
+// (joints, shapes) moves every level.
+//
+// The rule: draw a cluster when its own `off`, seen from the eye at `lod`, is
+// small enough and that of what stands in for it (`up`, `up_lod`) is not. All
+// clusters of a group agree on both, so they come and go together.
+import "simplify.resid";
+
+pub Int cluster_triangles() { return 124; }
+pub Int cluster_corners() { return 128; }
+
+/// One cluster: `corners` are the surface's, `tris` three numbers of those a
+/// triangle. `ball` holds it; `off` is how far it may lie from the surface, and
+/// `up` how far what replaces it may (negative: nothing does).
+pub type Cluster = { List(Int(32)) corners; List(UInt(8)) tris; Ball ball; Float off; Ball lod; Float up; Ball up_lod; };
+
+// A cluster while it may still be grouped: three corners a triangle.
+type Loose = { List(Int(32)) tris; Ball ball; Float off; Ball lod; };
+
+// ─── Cutting ───────────────────────────────────────────────────────────
+
+type Box = { Float x0; Float y0; Float z0; Float x1; Float y1; Float z1; };
+Float mid(List(Float(32)) at, List(Int(32)) t, Int i, Int c) { return ((Float)at[(Int)t[i] * 3 + c] + (Float)at[(Int)t[i + 1] * 3 + c] + (Float)at[(Int)t[i + 2] * 3 + c]) / 3.0; }
+Box mids(List(Float(32)) at, List(Int(32)) t, Int i, Float x0, Float y0, Float z0, Float x1, Float y1, Float z1) {
+    if (i >= t.len()) { return Box { .x0 = x0, .y0 = y0, .z0 = z0, .x1 = x1, .y1 = y1, .z1 = z1 }; }
+    Float x = mid(at, t, i, 0);
+    Float y = mid(at, t, i, 1);
+    Float z = mid(at, t, i, 2);
+    return mids(at, t, i + 3, min(x0, x), min(y0, y), min(z0, z), max(x1, x), max(y1, y), max(z1, z));
+}
+List(Int) keys(List(Float(32)) at, List(Int(32)) t, Int i, Int c, Float lo, Float k, ListBuf(Int) o) {
+    if (i >= t.len()) { return o.finish(); }
+    return keys(at, t, i + 3, c, lo, k, o.push(((Int)((mid(at, t, i, c) - lo) * k) << 28) | (i / 3)));
+}
+List(Int(32)) taken(List(Int(32)) t, List(Int) key, Int i, Int to, ListBuf(Int(32)) o) {
+    if (i >= to) { return o.finish(); }
+    Int k = (key[i] & 268435455) * 3;
+    return taken(t, key, i + 1, to, o.push(t[k]).push(t[k + 1]).push(t[k + 2]));
+}
+List(Int) wide_of(List(Int(32)) t, Int i, ListBuf(Int) o) { if (i >= t.len()) { return o.finish(); } return wide_of(t, i + 1, o.push((Int)t[i])); }
+Int distinct(List(Int) s, Int i, Int n) { if (i >= s.len()) { return n; } return distinct(s, i + 1, if (i == 0 || s[i] != s[i - 1]) { n + 1 } else { n }); }
+Int corners_in(List(Int(32)) t) { return distinct(sort(wide_of(t, 0, ListBuf())), 0, 0); }
+// Halves along the longest side until each piece fits; the first half gets
+// whole clusters, so that few are left half full.
+List(List(Int(32))) cut(List(Float(32)) at, List(Int(32)) t) {
+    Int n = t.len() / 3;
+    if (n == 0) { return []; }
+    if (n <= cluster_triangles() && corners_in(t) <= cluster_corners()) { return [t]; }
+    Float big = 1000000000000000000.0 * 1000000000000000000.0 * 1000000000000000000.0;
+    Box b = mids(at, t, 0, big, big, big, 0.0 - big, 0.0 - big, 0.0 - big);
+    Float x = b.x1 - b.x0;
+    Float y = b.y1 - b.y0;
+    Float z = b.z1 - b.z0;
+    Int c = if (x >= y && x >= z) { 0 } else { if (y >= z) { 1 } else { 2 } };
+    Float lo = if (c == 0) { b.x0 } else { if (c == 1) { b.y0 } else { b.z0 } };
+    Float long = max(x, max(y, z));
+    List(Int) key = sort(keys(at, t, 0, c, lo, if (long > 0.0) { 1000000000.0 / long } else { 0.0 }, ListBuf()));
+    Int whole = (n + cluster_triangles() - 1) / cluster_triangles();
+    Int h = if (whole <= 1) { n / 2 } else { whole / 2 * cluster_triangles() };
+    return cut(at, taken(t, key, 0, h, ListBuf())).concat(cut(at, taken(t, key, h, n, ListBuf())));
+}
+List(Loose) loosen(List(Float(32)) at, List(List(Int(32))) t, Int i, Float off, Ball lod, Bool own, List(Loose) o) {
+    if (i >= t.len()) { return o; }
+    Ball b = ball_of(at, t[i]);
+    return loosen(at, t, i + 1, off, lod, own, o.concat([Loose { .tris = t[i], .ball = b, .off = off, .lod = if (own) { b } else { lod } }]));
+}
+
+// ─── Grouping ──────────────────────────────────────────────────────────
+
+// Which clusters touch: for every edge of a cluster that no other triangle of
+// it shares, the pair of clusters on its sides, with how many edges.
+Int edge_key(Int a, Int b) { return if (a < b) { a * 268435456 + b } else { b * 268435456 + a }; }
+List(Int) edges(List(Int(32)) t, List(Int(32)) spot, Int i, ListBuf(Int) o) {
+    if (i >= t.len()) { return o.finish(); }
+    Int a = (Int)spot[(Int)t[i]];
+    Int b = (Int)spot[(Int)t[i + 1]];
+    Int c = (Int)spot[(Int)t[i + 2]];
+    return edges(t, spot, i + 3, o.push(edge_key(a, b)).push(edge_key(b, c)).push(edge_key(c, a)));
+}
+// Each edge that lies once in a sorted list.
+List(Int) singles(List(Int) s, Int i, ListBuf(Int) o) {
+    if (i >= s.len()) { return o.finish(); }
+    Bool once = (i == 0 || s[i - 1] != s[i]) && (i + 1 >= s.len() || s[i + 1] != s[i]);
+    return singles(s, i + 1, if (once) { o.push(s[i]) } else { o });
+}
+type Met = { Map(Int, Int) who; Map(Int, Int) both; };
+Met meet(List(Int) e, Int i, Int me, Map(Int, Int) who, Map(Int, Int) both) {
+    if (i >= e.len()) { return Met { .who = who, .both = both }; }
+    Int k = e[i];
+    Int other = who.get(k) else { -1 };
+    if (other < 0) { return meet(e, i + 1, me, who.insert(k, me), both); }
+    Int p = other * 268435456 + me;
+    Int n = both.get(p) else { 0 };
+    return meet(e, i + 1, me, who, both.insert(p, n + 1));
+}
+Map(Int, Int) touching(List(Loose) c, List(Int(32)) spot, Int i, Map(Int, Int) who, Map(Int, Int) both) {
+    if (i >= c.len()) { return both; }
+    Met m = meet(singles(sort(edges(c[i].tris, spot, 0, ListBuf())), 0, ListBuf()), 0, i, who, both);
+    return touching(c, spot, i + 1, m.who, m.both);
+}
+// For each cluster its neighbours, and how many edges with each: pairs in one
+// list, `at[i]` to `at[i + 1]`.
+type Near = { List(Int(32)) at; List(Int(32)) who; List(Int(32)) many; };
+List(Int) both_ways(List(Int) k, Int i, ListBuf(Int) o) {
+    if (i >= k.len()) { return o.finish(); }
+    return both_ways(k, i + 1, o.push(k[i]).push((k[i] % 268435456) * 268435456 + k[i] / 268435456));
+}
+Int shared(Map(Int, Int) m, Int k) { Int a = k / 268435456; Int b = k % 268435456; return m.get(if (a < b) { k } else { b * 268435456 + a }) else { 0 }; }
+Near near_from(List(Int) k, Map(Int, Int) m, Int n, Int i, Int me, ListBuf(Int(32)) at, ListBuf(Int(32)) who, ListBuf(Int(32)) many) {
+    if (me >= n) { return Near { .at = at.push((Int(32))i).finish(), .who = who.finish(), .many = many.finish() }; }
+    return near_from(k, m, n, end_of(k, i, me), me + 1, at.push((Int(32))i), whos(k, i, me, who), manys(k, m, i, me, many));
+}
+Int end_of(List(Int) k, Int i, Int me) { if (i < k.len() && k[i] / 268435456 == me) { return end_of(k, i + 1, me); } return i; }
+ListBuf(Int(32)) whos(List(Int) k, Int i, Int me, ListBuf(Int(32)) o) { if (i < k.len() && k[i] / 268435456 == me) { return whos(k, i + 1, me, o.push((Int(32))(k[i] % 268435456))); } return o; }
+ListBuf(Int(32)) manys(List(Int) k, Map(Int, Int) m, Int i, Int me, ListBuf(Int(32)) o) { if (i < k.len() && k[i] / 268435456 == me) { return manys(k, m, i + 1, me, o.push((Int(32))shared(m, k[i]))); } return o; }
+
+// A group grows by the free neighbour it shares most edges with; with none
+// left, by the nearest free cluster, as leaves and stones do not touch.
+Int size_of_group() { return 8; }
+type Best = { Int who; Int many; };
+Int with_group(Near n, List(Int(32)) group, Int c, Int g, Int i, Int s) {
+    if (i >= (Int)n.at[c + 1]) { return s; }
+    return with_group(n, group, c, g, i + 1, if ((Int)group[(Int)n.who[i]] == g) { s + (Int)n.many[i] } else { s });
+}
+Best best_beside(Near n, List(Int(32)) group, Int c, Int g, Int i, Best b) {
+    if (i >= (Int)n.at[c + 1]) { return b; }
+    Int w = (Int)n.who[i];
+    if ((Int)group[w] >= 0) { return best_beside(n, group, c, g, i + 1, b); }
+    Int s = with_group(n, group, w, g, (Int)n.at[w], 0);
+    return best_beside(n, group, c, g, i + 1, if (s > b.many || (s == b.many && w < b.who)) { Best { .who = w, .many = s } } else { b });
+}
+Best best_of(Near n, List(Int(32)) group, List(Int(32)) mine, Int g, Int i, Best b) {
+    if (i >= mine.len()) { return b; }
+    return best_of(n, group, mine, g, i + 1, best_beside(n, group, (Int)mine[i], g, (Int)n.at[(Int)mine[i]], b));
+}
+Float apart2(Ball a, Ball b) { return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z); }
+// Only those from `i` on can be free: groups begin with the first free one.
+Int nearest(List(Loose) c, List(Int(32)) group, Ball from, Int i, Int to, Int best, Float d) {
+    if (i >= to) { return best; }
+    if ((Int)group[i] >= 0) { return nearest(c, group, from, i + 1, to, best, d); }
+    Float e = apart2(from, c[i].ball);
+    return if (e < d) { nearest(c, group, from, i + 1, to, i, e) } else { nearest(c, group, from, i + 1, to, best, d) };
+}
+type Grown = { List(Int(32)) group; List(Int(32)) mine; };
+Grown grow_group(List(Loose) c, Near n, List(Int(32)) group, List(Int(32)) mine, Int g) {
+    if (mine.len() >= size_of_group()) { return Grown { .group = group, .mine = mine }; }
+    Best b = best_of(n, group, mine, g, 0, Best { .who = -1, .many = 0 });
+    Int first = (Int)mine[0];
+    Int w = if (b.who >= 0) { b.who } else { nearest(c, group, c[first].ball, first, min(c.len(), first + 4096), -1, 1000000000000000000.0) };
+    if (w < 0) { return Grown { .group = group, .mine = mine }; }
+    return grow_group(c, n, group.with(w, (Int(32))g), mine.concat([(Int(32))w]), g);
+}
+List(List(Int(32))) groups(List(Loose) c, Near n, List(Int(32)) group, Int i, Int g, List(List(Int(32))) o) {
+    if (i >= c.len()) { return o; }
+    if ((Int)group[i] >= 0) { return groups(c, n, group, i + 1, g, o); }
+    Grown w = grow_group(c, n, group.with(i, (Int(32))g), [(Int(32))i], g);
+    return groups(c, n, w.group, i + 1, g + 1, o.concat([w.mine]));
+}
+
+// ─── Levels ────────────────────────────────────────────────────────────
+
+List(Int(32)) filled32(Int n, Int v, ListBuf(Int(32)) o) { if (n <= 0) { return o.finish(); } return filled32(n - 1, v, o.push((Int(32))v)); }
+List(Int(32)) all_tris(List(Loose) c, List(Int(32)) mine, Int i, List(Int(32)) o) { if (i >= mine.len()) { return o; } return all_tris(c, mine, i + 1, o.concat(c[(Int)mine[i]].tris)); }
+// The group at each spot; -2 where two meet.
+List(Int(32)) claim(List(Int(32)) owner, List(Int(32)) t, List(Int(32)) spot, Int i, Int g) {
+    if (i >= t.len()) { return owner; }
+    Int s = (Int)spot[(Int)t[i]];
+    Int o = (Int)owner[s];
+    return claim(owner.with(s, (Int(32))(if (o == -1 || o == g) { g } else { -2 })), t, spot, i + 1, g);
+}
+List(Int(32)) claims(List(Loose) c, List(List(Int(32))) g, List(Int(32)) spot, Int i, List(Int(32)) owner) {
+    if (i >= g.len()) { return owner; }
+    return claims(c, g, spot, i + 1, claim(owner, all_tris(c, g[i], 0, []), spot, 0, i));
+}
+Float worst(List(Loose) c, List(Int(32)) mine, Int i, Float o) { if (i >= mine.len()) { return o; } return worst(c, mine, i + 1, max(o, c[(Int)mine[i]].off)); }
+Ball around(List(Loose) c, List(Int(32)) mine, Int i, Ball b) { if (i >= mine.len()) { return b; } return around(c, mine, i + 1, ball_with(b, c[(Int)mine[i]].lod)); }
+
+Int slot(List(Int) u, Int v, Int lo, Int hi) {
+    if (lo >= hi) { return lo; }
+    Int m = (lo + hi) / 2;
+    return if (u[m] < v) { slot(u, v, m + 1, hi) } else { slot(u, v, lo, m) };
+}
+List(Int) unique(List(Int) s, Int i, ListBuf(Int) o) { if (i >= s.len()) { return o.finish(); } return unique(s, i + 1, if (i == 0 || s[i] != s[i - 1]) { o.push(s[i]) } else { o }); }
+List(UInt(8)) slots(List(Int(32)) t, List(Int) u, Int i, ListBuf(UInt(8)) o) { if (i >= t.len()) { return o.finish(); } return slots(t, u, i + 1, o.push((UInt(8))slot(u, (Int)t[i], 0, u.len()))); }
+List(Int(32)) narrow(List(Int) u, Int i, ListBuf(Int(32)) o) { if (i >= u.len()) { return o.finish(); } return narrow(u, i + 1, o.push((Int(32))u[i])); }
+Cluster done(Loose l, Float up, Ball up_lod) {
+    List(Int) u = unique(sort(wide_of(l.tris, 0, ListBuf())), 0, ListBuf());
+    return Cluster { .corners = narrow(u, 0, ListBuf()), .tris = slots(l.tris, u, 0, ListBuf()), .ball = l.ball, .off = l.off, .lod = l.lod, .up = up, .up_lod = up_lod };
+}
+List(Cluster) all_done(List(Loose) c, List(Int(32)) mine, Int i, Float up, Ball lod, List(Cluster) o) { if (i >= mine.len()) { return o; } return all_done(c, mine, i + 1, up, lod, o.concat([done(c[(Int)mine[i]], up, lod)])); }
+List(Loose) same_again(List(Loose) c, List(Int(32)) mine, Int i, List(Loose) o) { if (i >= mine.len()) { return o; } return same_again(c, mine, i + 1, o.concat([c[(Int)mine[i]]])); }
+
+type Level = { List(Cluster) done; List(Loose) next; Int fewer; };
+Level thinner(Skinned s, List(Loose) c, List(List(Int(32))) g, List(Int(32)) owner, Int i, List(Cluster) o, List(Loose) next, Int fewer) {
+    if (i >= g.len()) { return Level { .done = o, .next = next, .fewer = fewer }; }
+    List(Int(32)) t = all_tris(c, g[i], 0, []);
+    Ball lod = around(c, g[i], 1, c[(Int)g[i][0]].lod);
+    Thin h = simplify(s, t, owner, t.len() / 6, lod.r);
+    // little gained: wait for other neighbours
+    if (h.tris.len() * 20 > t.len() * 17) { return thinner(s, c, g, owner, i + 1, o, same_again(c, g[i], 0, next), fewer); }
+    Float off = max(worst(c, g[i], 0, 0.0), h.off);
+    return thinner(s, c, g, owner, i + 1, all_done(c, g[i], 0, off, lod, o), loosen(s.at, cut(s.at, h.tris), 0, off, lod, false, next), fewer + t.len() - h.tris.len());
+}
+Int corners_of(List(Loose) c, Int i, Int n) { if (i >= c.len()) { return n; } return corners_of(c, i + 1, n + c[i].tris.len()); }
+List(Cluster) levels(Skinned s, List(Loose) c, Int spots, Int left, List(Cluster) o) {
+    if (c.len() == 0) { return o; }
+    Map(Int, Int) none = {};
+    if (c.len() == 1 || left <= 0) { return all_done(c, counted32(c.len(), 0, ListBuf()), 0, -1.0, c[0].lod, o); }
+    Map(Int, Int) both = touching(c, s.spot, 0, none, none);
+    Near n = near_from(sort(both_ways(both.keys(), 0, ListBuf())), both, c.len(), 0, 0, ListBuf(), ListBuf(), ListBuf());
+    List(List(Int(32))) g = groups(c, n, filled32(c.len(), -1, ListBuf()), 0, 0, []);
+    Level l = thinner(s, c, g, claims(c, g, s.spot, 0, filled32(spots, -1, ListBuf())), 0, o, [], 0);
+    // a level that takes away less than one in thirty is the last
+    return levels(s, l.next, spots, if (l.fewer * 30 < corners_of(c, 0, 0)) { 0 } else { left - 1 }, l.done);
+}
+List(Int(32)) counted32(Int n, Int i, ListBuf(Int(32)) o) { if (i >= n) { return o.finish(); } return counted32(n, i + 1, o.push((Int(32))i)); }
+
+/// The clusters of a surface, all levels in one list, the finest first. `out`
+/// and `uv` may be empty; what they hold is kept too as well as can be.
+pub List(Cluster) clusters_of(List(Float(32)) at, List(Float(32)) out, List(Float(32)) uv, List(Int(32)) tris) {
+    if (tris.len() == 0) { return []; }
+    Spots p = spots_of(at);
+    Skinned s = Skinned { .at = at, .out = out, .uv = uv, .spot = p.of };
+    return levels(s, loosen(at, cut(at, tris), 0, 0.0, Ball { .x = 0.0, .y = 0.0, .z = 0.0, .r = 0.0 }, true, []), p.many, 40, []);
+}

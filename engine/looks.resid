@@ -1,0 +1,316 @@
+// What things look like, as the baker writes it: models, and textures. Both are
+// files of columns like a save (save.resid), and reading is as strict: whatever
+// is read fits together, so nothing after it needs to check.
+import "bytes.resid";
+import "save.resid";
+
+/// A model. Every column is made for the GPU to read as it is, in numbers of
+/// 4 bytes; two of 16 bits share one, the first in the low half.
+///
+/// Corner c lies at low + step * (its three of 16 bits), where `place` holds
+/// two numbers a corner: x and y, then z and, above it, whether the third
+/// direction is turned round. `lean` holds two: where it faces and along what,
+/// each a direction as two of 16 bits (`way_of`). `uv`: `sets` pairs a corner.
+/// `tint` (4 of 8 bits), `joints` (two numbers, 4 of 16 bits) and `weights` (4
+/// of 8, 255 together) are empty when no surface has them.
+///
+/// `surfaces`, 6 a row: its mesh, its material or -1, its first corner and how
+/// many, its first cluster and how many. `clusters`, 4 a row: where its corners
+/// start in `named` and how many, where its triangles start in `tris` and how
+/// many; a triangle is three of 8 bits, corners of the cluster. `reach`, 14 a
+/// row: a ball around it, how far off it may be, the ball to judge that from,
+/// and the same two of what stands in for it (below 0: nothing does); see
+/// bake/clusters.resid for the rule.
+///
+/// `shapes`, 3 a row: its surface, where its corners start in `moved` and how
+/// many. `moved`, 4 a corner: which corner, then steps in x and y, in z and (of
+/// 1/16,384) the normal's x, and its y and z, all with a sign.
+///
+/// `nodes`, 3 a row: parent, mesh and skin, or -1; parents come first. `stands`,
+/// 10 a row: place, turn (x y z w), size. `skins`, 2 a row: where its joints
+/// start in `bones` and `into` (16 a joint, from the mesh to the joint), and how
+/// many.
+///
+/// `matters`, 32 a row: 1 for colour and gloss, 0 for metal and roughness; cover
+/// (0 solid, 1 cut out, 2 seen through); 1 for both sides; 1 for no light; then
+/// for colours, roughness, shine, bumps, shade, glow and nothing 4 each: which
+/// texture or -1, which pair of uv, how its edges go on across and down.
+/// `matter_numbers`, 54 a row: colour (4), metal, roughness, shine (4), bump,
+/// shade, glow (3), cut, coat, through, bend, nothing; then for the pictures in
+/// turn 5 each: how the uv is moved and stretched, and turned.
+/// `textures`: 32 bytes each, the names of their files.
+///
+/// `clips`, 2 a row: its first track and how many; `lasts`: seconds. `tracks`, 5
+/// a row: the node, what (0 place, 1 turn, 2 size, 3 shapes; 4 more: no
+/// in-between), how many values, where its keys start in `keys` and how many.
+/// `ranges`, 6 a track: the lowest and one step of its three. A key is two
+/// numbers: its time (16 bits, 65,535 the clip's end) and 48 bits; for shapes
+/// its time and a float for each.
+pub type Look = {
+    Float(32) step; List(Float(32)) low; Int sets;
+    List(Int(32)) place; List(Int(32)) lean; List(Float(32)) uv; List(Int(32)) tint; List(Int(32)) joints; List(Int(32)) weights;
+    List(Int(32)) surfaces; List(Int(32)) clusters; List(Float(32)) reach; List(Int(32)) named; List(Int(32)) tris;
+    List(Int(32)) shapes; List(Int(32)) moved;
+    List(Int(32)) nodes; List(Float(32)) stands; List(Int(32)) skins; List(Int(32)) bones; List(Float(32)) into;
+    List(Int(32)) matters; List(Float(32)) matter_numbers; List(UInt(8)) textures;
+    List(Int(32)) clips; List(Float(32)) lasts; List(Int(32)) tracks; List(Float(32)) ranges; List(Int(32)) keys;
+    List(Str) node_names; List(Str) matter_names; List(Str) clip_names;
+};
+
+/// A model with its textures' names.
+pub Look look_with(Look l, List(UInt(8)) textures) {
+    return Look { .step = l.step, .low = l.low, .sets = l.sets, .place = l.place, .lean = l.lean, .uv = l.uv, .tint = l.tint, .joints = l.joints, .weights = l.weights, .surfaces = l.surfaces, .clusters = l.clusters, .reach = l.reach, .named = l.named, .tris = l.tris, .shapes = l.shapes, .moved = l.moved, .nodes = l.nodes, .stands = l.stands, .skins = l.skins, .bones = l.bones, .into = l.into, .matters = l.matters, .matter_numbers = l.matter_numbers, .textures = textures, .clips = l.clips, .lasts = l.lasts, .tracks = l.tracks, .ranges = l.ranges, .keys = l.keys, .node_names = l.node_names, .matter_names = l.matter_names, .clip_names = l.clip_names };
+}
+
+/// The most rows a column may have.
+pub Int rows_most() { return 268435456; }
+Int low_int() { return -2147483648; }
+Int high_int() { return 2147483647; }
+Float far() { return 1000000000000000000.0 * 1000000000000000000.0 * 100.0; }
+
+/// 32 bits as the number a column holds.
+pub Int(32) word(Int v) { Int w = v & 4294967295; return (Int(32))(if (w >= 2147483648) { w - 4294967296 } else { w }); }
+pub Int(32) halves(Int a, Int b) { return word((a & 65535) | (b & 65535) << 16); }
+pub Int low_half(Int(32) v) { return (Int)v & 65535; }
+pub Int high_half(Int(32) v) { return ((Int)v >> 16) & 65535; }
+
+pub List(UInt(8)) look_bytes(Look l) {
+    ListBuf(UInt(8)) a = save_int(save_start(33), "phenom look", 1);
+    ListBuf(UInt(8)) b = save_floats(save_floats(save_int(a, "sets", l.sets), "step", [l.step]), "low", l.low);
+    ListBuf(UInt(8)) c = save_small(save_floats(save_small(save_small(b, "place", l.place), "lean", l.lean), "uv", l.uv), "tint", l.tint);
+    ListBuf(UInt(8)) d = save_small(save_small(save_small(c, "joints", l.joints), "weights", l.weights), "surfaces", l.surfaces);
+    ListBuf(UInt(8)) e = save_small(save_small(save_floats(save_small(d, "clusters", l.clusters), "reach", l.reach), "named", l.named), "tris", l.tris);
+    ListBuf(UInt(8)) f = save_small(save_small(save_small(e, "shapes", l.shapes), "moved", l.moved), "nodes", l.nodes);
+    ListBuf(UInt(8)) g = save_floats(save_small(save_small(save_floats(f, "stands", l.stands), "skins", l.skins), "bones", l.bones), "into", l.into);
+    ListBuf(UInt(8)) h = save_bytes(save_floats(save_small(g, "matters", l.matters), "matter numbers", l.matter_numbers), "textures", l.textures);
+    ListBuf(UInt(8)) i = save_small(save_floats(save_small(h, "clips", l.clips), "lasts", l.lasts), "tracks", l.tracks);
+    ListBuf(UInt(8)) j = save_small(save_floats(i, "ranges", l.ranges), "keys", l.keys);
+    return save_texts(save_texts(save_texts(j, "node names", l.node_names), "matter names", l.matter_names), "clip names", l.clip_names).finish();
+}
+
+// ─── Reading ───────────────────────────────────────────────────────────
+
+// Whether rows of `wide` hold a start and a count, at `at` and `at` + 1, that
+// share out all `n` rows of another column, each where the last ended. Then
+// going through all of them takes time by the file's size, whatever it says.
+Bool shares(List(Int(32)) v, Int wide, Int at, Int n, Int i, Int next) {
+    if (i >= v.len()) { return next == n; }
+    Int many = (Int)v[i + at + 1];
+    if ((Int)v[i + at] != next || many < 0 || next + many > n) { return false; }
+    return shares(v, wide, at, n, i + wide, next + many);
+}
+// Whether column `at` of rows of `wide` lies from `low` to below `n`.
+Bool each_in(List(Int(32)) v, Int wide, Int at, Int low, Int n, Int i) {
+    if (i >= v.len()) { return true; }
+    if ((Int)v[i + at] < low || (Int)v[i + at] >= n) { return false; }
+    return each_in(v, wide, at, low, n, i + wide);
+}
+Bool parents_first(List(Int(32)) v, Int i) { if (i * 3 >= v.len()) { return true; } if ((Int)v[i * 3] >= i) { return false; } return parents_first(v, i + 1); }
+// Whether each cluster's triangles name corners it has.
+Bool held_in(List(Int(32)) tris, Int i, Int to, Int n) {
+    if (i >= to) { return true; }
+    Int t = (Int)tris[i];
+    if (t < 0 || (t & 255) >= n || ((t >> 8) & 255) >= n || (t >> 16) >= n) { return false; }
+    return held_in(tris, i + 1, to, n);
+}
+Bool clusters_fit(List(Int(32)) c, List(Int(32)) tris, Int i) {
+    if (i >= c.len()) { return true; }
+    if (!held_in(tris, (Int)c[i + 2], (Int)c[i + 2] + (Int)c[i + 3], (Int)c[i + 1])) { return false; }
+    return clusters_fit(c, tris, i + 4);
+}
+// Whether each surface's clusters name only its own corners; clusters
+// and `named` are known to be shared out.
+Bool own_corners(List(Int(32)) named, Int i, Int to, Int low, Int high) { if (i >= to) { return true; } if ((Int)named[i] < low || (Int)named[i] >= high) { return false; } return own_corners(named, i + 1, to, low, high); }
+Bool surfaces_own(List(Int(32)) s, List(Int(32)) c, List(Int(32)) named, Int i) {
+    if (i >= s.len()) { return true; }
+    Int a = (Int)s[i + 4];
+    Int k = (Int)s[i + 5];
+    if (k > 0 && !own_corners(named, (Int)c[a * 4], (Int)c[(a + k - 1) * 4] + (Int)c[(a + k - 1) * 4 + 1], (Int)s[i + 2], (Int)s[i + 2] + (Int)s[i + 3])) { return false; }
+    return surfaces_own(s, c, named, i + 6);
+}
+// Whether each shape moves only corners of its surface.
+Bool own_moved(List(Int(32)) m, Int i, Int to, Int low, Int high) { if (i >= to) { return true; } if ((Int)m[i * 4] < low || (Int)m[i * 4] >= high) { return false; } return own_moved(m, i + 1, to, low, high); }
+Bool shapes_own(List(Int(32)) h, List(Int(32)) m, List(Int(32)) s, Int i) {
+    if (i >= h.len()) { return true; }
+    Int f = (Int)h[i] * 6;
+    if (!own_moved(m, (Int)h[i + 1], (Int)h[i + 1] + (Int)h[i + 2], (Int)s[f + 2], (Int)s[f + 2] + (Int)s[f + 3])) { return false; }
+    return shapes_own(h, m, s, i + 3);
+}
+// The fewest joints of the skins that each mesh hangs on, and whether each
+// surface's corners name no more than its mesh has.
+Int meshes_most() { return 65536; }
+List(Int) fewest(List(Int(32)) nodes, List(Int(32)) skins, Int i, List(Int) o) {
+    if (i >= nodes.len()) { return o; }
+    Int m = (Int)nodes[i + 1];
+    Int s = (Int)nodes[i + 2];
+    if (m < 0 || s < 0) { return fewest(nodes, skins, i + 3, o); }
+    Int have = min(o[m], (Int)skins[s * 2 + 1]);
+    return fewest(nodes, skins, i + 3, o.with(m, have));
+}
+Bool joints_below(List(Int(32)) j, List(Int(32)) w, Int i, Int to, Int n) {
+    if (i >= to) { return true; }
+    Int v = (Int)w[i];
+    if (low_half(j[i * 2]) >= n || high_half(j[i * 2]) >= n || low_half(j[i * 2 + 1]) >= n || high_half(j[i * 2 + 1]) >= n || (v & 255) + ((v >> 8) & 255) + ((v >> 16) & 255) + ((v >> 24) & 255) != 255) { return false; }
+    return joints_below(j, w, i + 1, to, n);
+}
+Bool surfaces_held(List(Int(32)) s, List(Int(32)) j, List(Int(32)) w, List(Int) bones, Int i) {
+    if (i >= s.len()) { return true; }
+    if (!joints_below(j, w, (Int)s[i + 2], (Int)s[i + 2] + (Int)s[i + 3], bones[(Int)s[i]])) { return false; }
+    return surfaces_held(s, j, w, bones, i + 6);
+}
+Bool turns_whole(List(Float(32)) s, Int i) {
+    if (i >= s.len()) { return true; }
+    Float l = (Float)s[i + 3] * (Float)s[i + 3] + (Float)s[i + 4] * (Float)s[i + 4] + (Float)s[i + 5] * (Float)s[i + 5] + (Float)s[i + 6] * (Float)s[i + 6];
+    if (abs(l - 1.0) > 0.001) { return false; }
+    return turns_whole(s, i + 10);
+}
+// How many numbers a track's key has.
+Int key_wide(Int what, Int ways) { return if (what % 4 == 3) { 1 + ways } else { 2 }; }
+Int time_of(List(Int(32)) k, Int at, Int what) { return if (what % 4 == 3) { (Int)k[at] } else { low_half(k[at]) }; }
+Bool times_rise(List(Int(32)) k, Int at, Int wide, Int many, Int what, Int before) {
+    if (many <= 0) { return true; }
+    Int t = time_of(k, at, what);
+    if (t < before || t > 65535) { return false; }
+    return times_rise(k, at + wide, wide, many - 1, what, t);
+}
+Bool tracks_fit(List(Int(32)) t, List(Int(32)) key, Int nodes, Int i, Int next) {
+    Int keys = key.len();
+    if (i >= t.len()) { return next == keys; }
+    Int what = (Int)t[i + 1];
+    Int ways = (Int)t[i + 2];
+    Int from = (Int)t[i + 3];
+    Int many = (Int)t[i + 4];
+    if ((Int)t[i] < 0 || (Int)t[i] >= nodes || what < 0 || what > 7 || ways < 1 || ways > 65535 || from != next || many < 1 || from + many * key_wide(what, ways) > keys) { return false; }
+    if (!times_rise(key, from, key_wide(what, ways), many, what, 0)) { return false; }
+    return tracks_fit(t, key, nodes, i + 5, from + many * key_wide(what, ways));
+}
+Bool pictures_fit(List(Int(32)) m, Int textures, Int sets, Int i) {
+    if (i >= m.len()) { return true; }
+    Int k = i % 32;
+    Int v = (Int)m[i];
+    Bool ok = if (k < 4) { v >= 0 && v <= 2 } else { if (k % 4 == 0) { v >= -1 && v < textures } else { if (k % 4 == 1) { v >= 0 && v < max(sets, 1) } else { v >= 0 && v <= 2 } } };
+    if (!ok) { return false; }
+    return pictures_fit(m, textures, sets, i + 1);
+}
+
+/// The model in these bytes, or why there is none.
+pub Result(Look, Str) look_read(List(UInt(8)) b) {
+    Int most = rows_most();
+    Int lo = low_int();
+    Int hi = high_int();
+    GotInt v = load_int(load_start(b, 33), "phenom look", 1, 1);
+    GotInt sets = load_int(v.r, "sets", 0, 8);
+    GotFloats step = load_floats(sets.r, "step", 1, 1, far());
+    GotFloats low = load_floats(step.r, "low", 3, 3, far());
+    GotSmall place = load_small(low.r, "place", -1, most, lo, hi);
+    Int n = place.v.len() / 2;
+    GotSmall lean = load_small(place.r, "lean", n * 2, most, lo, hi);
+    GotFloats uv = load_floats(lean.r, "uv", n * 2 * sets.v, most, far());
+    GotSmall tint = load_small(uv.r, "tint", -1, n, lo, hi);
+    GotSmall joints = load_small(tint.r, "joints", -1, n * 2, lo, hi);
+    GotSmall weights = load_small(joints.r, "weights", joints.v.len() / 2, n, lo, hi);
+    GotSmall surfaces = load_small(weights.r, "surfaces", -1, most, -1, hi);
+    GotSmall clusters = load_small(surfaces.r, "clusters", -1, most, 0, hi);
+    GotFloats reach = load_floats(clusters.r, "reach", clusters.v.len() / 4 * 14, most, far());
+    GotSmall named = load_small(reach.r, "named", -1, most, 0, max(n - 1, 0));
+    GotSmall tris = load_small(named.r, "tris", -1, most, 0, 16777215);
+    GotSmall shapes = load_small(tris.r, "shapes", -1, most, 0, hi);
+    GotSmall moved = load_small(shapes.r, "moved", -1, most, lo, hi);
+    GotSmall nodes = load_small(moved.r, "nodes", -1, 196608, -1, hi);
+    Int k = nodes.v.len() / 3;
+    GotFloats stands = load_floats(nodes.r, "stands", k * 10, most, far());
+    GotSmall skins = load_small(stands.r, "skins", -1, most, 0, hi);
+    GotSmall bones = load_small(skins.r, "bones", -1, most, 0, max(k - 1, 0));
+    GotFloats into = load_floats(bones.r, "into", bones.v.len() * 16, most, far());
+    GotSmall matters = load_small(into.r, "matters", -1, most, -1, hi);
+    Int ms = matters.v.len() / 32;
+    GotFloats numbers = load_floats(matters.r, "matter numbers", ms * 54, most, far());
+    GotBytes textures = load_bytes(numbers.r, "textures", -1, most);
+    GotSmall clips = load_small(textures.r, "clips", -1, most, 0, hi);
+    GotFloats lasts = load_floats(clips.r, "lasts", clips.v.len() / 2, most, far());
+    GotSmall tracks = load_small(lasts.r, "tracks", -1, most, 0, hi);
+    GotFloats ranges = load_floats(tracks.r, "ranges", tracks.v.len() / 5 * 6, most, far());
+    GotSmall keys = load_small(ranges.r, "keys", -1, most, lo, hi);
+    GotTexts a1 = load_texts(keys.r, "node names", k, most);
+    GotTexts a2 = load_texts(a1.r, "matter names", ms, most);
+    GotTexts a3 = load_texts(a2.r, "clip names", clips.v.len() / 2, most);
+    Str why = load_end(a3.r);
+    if (why != "") { return Err(why); }
+    if (place.v.len() % 2 != 0 || surfaces.v.len() % 6 != 0 || clusters.v.len() % 4 != 0 || shapes.v.len() % 3 != 0 || moved.v.len() % 4 != 0 || nodes.v.len() % 3 != 0 || skins.v.len() % 2 != 0 || matters.v.len() % 32 != 0
+        || textures.v.len() % 32 != 0 || clips.v.len() % 2 != 0 || tracks.v.len() % 5 != 0 || (tint.v.len() != 0 && tint.v.len() != n) || (joints.v.len() != 0 && joints.v.len() != n * 2)) { return Err("a table's rows are cut"); }
+    if (!((Float)step.v[0] > 0.0)) { return Err("its grid has no size"); }
+    Int corners = named.v.len();
+    if (!each_in(surfaces.v, 6, 0, 0, meshes_most(), 0) || !each_in(surfaces.v, 6, 1, -1, ms, 0) || !shares(surfaces.v, 6, 2, n, 0, 0) || !shares(surfaces.v, 6, 4, clusters.v.len() / 4, 0, 0)) { return Err("a surface is wrong"); }
+    if (!shares(clusters.v, 4, 0, corners, 0, 0) || !shares(clusters.v, 4, 2, tris.v.len(), 0, 0) || !clusters_fit(clusters.v, tris.v, 0) || !surfaces_own(surfaces.v, clusters.v, named.v, 0)) { return Err("a cluster is wrong"); }
+    if (!each_in(shapes.v, 3, 0, 0, surfaces.v.len() / 6, 0) || !shares(shapes.v, 3, 1, moved.v.len() / 4, 0, 0) || !shapes_own(shapes.v, moved.v, surfaces.v, 0)) { return Err("a shape is wrong"); }
+    if (!parents_first(nodes.v, 0) || !each_in(nodes.v, 3, 1, -1, meshes_most(), 0) || !each_in(nodes.v, 3, 2, -1, skins.v.len() / 2, 0) || !shares(skins.v, 2, 0, bones.v.len(), 0, 0) || !turns_whole(stands.v, 0)) { return Err("a node or a skin is wrong"); }
+    List(Int) none = [];
+    if (joints.v.len() > 0 && !surfaces_held(surfaces.v, joints.v, weights.v, fewest(nodes.v, skins.v, 0, none.grow(meshes_most(), 65536)), 0)) { return Err("a corner hangs on nothing"); }
+    if (!pictures_fit(matters.v, textures.v.len() / 32, sets.v, 0)) { return Err("a material is wrong"); }
+    if (!shares(clips.v, 2, 0, tracks.v.len() / 5, 0, 0) || !tracks_fit(tracks.v, keys.v, k, 0, 0)) { return Err("a clip is wrong"); }
+    return Ok(Look { .step = step.v[0], .low = low.v, .sets = sets.v, .place = place.v, .lean = lean.v, .uv = uv.v, .tint = tint.v, .joints = joints.v, .weights = weights.v, .surfaces = surfaces.v, .clusters = clusters.v,
+        .reach = reach.v, .named = named.v, .tris = tris.v, .shapes = shapes.v, .moved = moved.v, .nodes = nodes.v, .stands = stands.v, .skins = skins.v, .bones = bones.v, .into = into.v, .matters = matters.v, .matter_numbers = numbers.v,
+        .textures = textures.v, .clips = clips.v, .lasts = lasts.v, .tracks = tracks.v, .ranges = ranges.v, .keys = keys.v, .node_names = a1.v, .matter_names = a2.v, .clip_names = a3.v });
+}
+
+// ─── Textures ──────────────────────────────────────────────────────────
+
+/// A texture. `holds`: 0 colours, 1 normals, 2 numbers. `packing`: 0 BC7, 1 BC5,
+/// 2 ASTC 4 x 4, 3 none (4 bytes a point, the last a power of two for the other
+/// three: a sky). `bytes`: the picture and `copies` - 1 smaller ones, each half
+/// as wide and high as the one before.
+pub type Texture = { Int wide; Int high; Int copies; Int holds; Int packing; List(UInt(8)) bytes; };
+
+/// How many bytes copy `i` has.
+pub Int copy_size(Int wide, Int high, Int packing, Int i) {
+    Int w = max(wide >> i, 1);
+    Int h = max(high >> i, 1);
+    return if (packing == 3) { w * h * 4 } else { ((w + 3) / 4) * ((h + 3) / 4) * 16 };
+}
+Int all_copies(Int wide, Int high, Int packing, Int i, Int n, Int o) { if (i >= n) { return o; } return all_copies(wide, high, packing, i + 1, n, o + copy_size(wide, high, packing, i)); }
+Int halvings(Int n) { return if (n <= 1) { 1 } else { 1 + halvings(n / 2) }; }
+pub List(UInt(8)) texture_bytes(Texture t) {
+    return save_bytes(save_int(save_int(save_int(save_int(save_int(save_int(save_start(7), "phenom texture", 1), "wide", t.wide), "high", t.high), "copies", t.copies), "holds", t.holds), "packing", t.packing), "bytes", t.bytes).finish();
+}
+pub Result(Texture, Str) texture_read(List(UInt(8)) b) {
+    GotInt v = load_int(load_start(b, 7), "phenom texture", 1, 1);
+    GotInt wide = load_int(v.r, "wide", 1, 16384);
+    GotInt high = load_int(wide.r, "high", 1, 16384);
+    GotInt copies = load_int(high.r, "copies", 1, halvings(max(wide.v, high.v)));
+    GotInt holds = load_int(copies.r, "holds", 0, 2);
+    GotInt packing = load_int(holds.r, "packing", 0, 3);
+    if (packing.r.why != "") { return Err(packing.r.why); }
+    GotBytes c = load_bytes(packing.r, "bytes", all_copies(wide.v, high.v, packing.v, 0, copies.v, 0), 2147483648);
+    Str why = load_end(c.r);
+    if (why != "") { return Err(why); }
+    return Ok(Texture { .wide = wide.v, .high = high.v, .copies = copies.v, .holds = holds.v, .packing = packing.v, .bytes = c.v });
+}
+
+// ─── Directions ────────────────────────────────────────────────────────
+
+/// A direction as two numbers of 16 bits: a point on an octahedron, unfolded.
+pub Int(32) way_word(Float x, Float y, Float z) {
+    Float l = abs(x) + abs(y) + abs(z);
+    if (!(l > 0.0)) { return halves(32768, 32768); }
+    Float a = x / l;
+    Float b = y / l;
+    Bool under = z < 0.0;
+    Float u = if (under) { (1.0 - abs(b)) * (if (a < 0.0) { -1.0 } else { 1.0 }) } else { a };
+    Float v = if (under) { (1.0 - abs(a)) * (if (b < 0.0) { -1.0 } else { 1.0 }) } else { b };
+    return halves((Int)(u * 32767.0 + 32768.5), (Int)(v * 32767.0 + 32768.5));
+}
+pub type Way = { Float x; Float y; Float z; };
+pub Way way_of(Int(32) w) {
+    Float u = ((Float)low_half(w) - 32768.0) / 32767.0;
+    Float v = ((Float)high_half(w) - 32768.0) / 32767.0;
+    Float z = 1.0 - abs(u) - abs(v);
+    Float x = if (z < 0.0) { (1.0 - abs(v)) * (if (u < 0.0) { -1.0 } else { 1.0 }) } else { u };
+    Float y = if (z < 0.0) { (1.0 - abs(u)) * (if (v < 0.0) { -1.0 } else { 1.0 }) } else { v };
+    Float l = sqrt(x * x + y * y + z * z);
+    return Way { .x = x / l, .y = y / l, .z = z / l };
+}
+test "directions" {
+    Way a = way_of(way_word(0.6, -0.48, -0.64));
+    expect(abs(a.x - 0.6) + abs(a.y + 0.48) + abs(a.z + 0.64) < 0.0001).toEqual(true);
+    expect(way_of(way_word(0.0, 0.0, -2.0)).z).toEqual(-1.0);
+}

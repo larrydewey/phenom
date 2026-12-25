@@ -1,0 +1,4 @@
+{
+  "tin": {"name": "Tin", "tier": 1, "red": 200},
+  "iron": {"name": "Éisen \"grau\" 鉄 😀", "tier": 3, "after": "tin", "red": 0}
+}

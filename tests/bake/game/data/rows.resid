@@ -1,0 +1,24 @@
+// Every kind of value a table can hold, for the baker's tests.
+pub type Tier = Int where value >= 1 && value <= 3;
+pub type Share = Float where value >= 0 && value <= 1;
+pub type OreRow = Int;
+pub type GemRow = Int;
+pub type PicAsset = Str;
+pub type Element = Fire | DeepFrost;
+pub type Any = AnOre(OreRow) | AGem(GemRow);
+pub type Effect = Nothing | Harm(Harm) | EffectBoth(List(Effect)) | Says(Str);
+pub type Harm = { Element of; Float(32) much; };
+pub type Ore = { Str id; Str name; Tier tier; Option(OreRow) after; UInt(8) red; };
+pub type Gem = { Str id; Share luck; List(Effect) does; };
+pub type Need = { Any what; Int(16) many; };
+pub type World = { Int seed; Bool rains; List(List(Int(8))) grid; UInt(32) most; List(Need) start; Option(PicAsset) map; };
+pub type Rows = { List(Ore) ores; List(Gem) gems; World world; };
+
+pub type Spot = { Float(32) x; Float(32) y; Float(32) z; };
+pub type Turn = Float(32) where value >= 0 && value < 360;
+pub type DoorRow = Int;
+pub type SceneAsset = Str;
+pub type Door = { Str id; Spot at; Turn turn; Option(SceneAsset) leads_to; Bool locked; };
+pub type Rock = { Str id; Spot at; OreRow of; Option(DoorRow) behind; };
+pub type Head = { Int version; };
+pub type Scene = { Head scene; List(Door) door; List(Rock) rock; };

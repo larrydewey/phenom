@@ -1,0 +1,185 @@
+// The files people write, JSON and TOML, as one kind of tree (json.resid), and
+// where in the file a value stands, for what is wrong with it.
+//
+// TOML is read by resid-toml, which keeps no places, so a value's line is
+// looked for afterwards, by its name.
+import "resid-toml/parse.resid";
+import "resid-serial/serial.resid";
+import "json.resid";
+
+/// A file read: its name, its text and its values. `lines` is the text of a
+/// TOML file line by line, and empty for JSON.
+pub type Note = { Str file; Json j; List(Str) lines; };
+
+// ─── TOML as JSON ──────────────────────────────────────────────────────
+
+ListBuf(UInt(8)) u8(ListBuf(UInt(8)) o, Int c) {
+    if (c < 128) { return o.push((UInt(8))c); }
+    if (c < 2048) { return o.push((UInt(8))(192 | c >> 6)).push((UInt(8))(128 | (c & 63))); }
+    if (c < 65536) { return o.push((UInt(8))(224 | c >> 12)).push((UInt(8))(128 | ((c >> 6) & 63))).push((UInt(8))(128 | (c & 63))); }
+    return o.push((UInt(8))(240 | c >> 18)).push((UInt(8))(128 | ((c >> 12) & 63))).push((UInt(8))(128 | ((c >> 6) & 63))).push((UInt(8))(128 | (c & 63)));
+}
+ListBuf(UInt(8)) plain(ListBuf(UInt(8)) o, Str s, Int i) { if (i >= str_len(s)) { return o; } return plain(u8(o, str_char_at(s, i)), s, i + 1); }
+ListBuf(UInt(8)) quoted(ListBuf(UInt(8)) o, Str s, Int i) {
+    if (i >= str_len(s)) { return o.push((UInt(8))34); }
+    Int c = str_char_at(s, i);
+    if (c == 34 || c == 92) { return quoted(u8(o.push((UInt(8))92), c), s, i + 1); }
+    if (c < 32) { return quoted(plain(o, "\\u00" + str_slice("0123456789abcdef", c >> 4, (c >> 4) + 1) + str_slice("0123456789abcdef", c & 15, (c & 15) + 1), 0), s, i + 1); }
+    return quoted(u8(o, c), s, i + 1);
+}
+ListBuf(UInt(8)) name(ListBuf(UInt(8)) o, Str s) { return quoted(o.push((UInt(8))34), s, 0); }
+ListBuf(UInt(8)) table(ListBuf(UInt(8)) o, TomlTable t, Int i) {
+    if (i >= t.pairs.len()) { return plain(o, "}", 0); }
+    return table(value(plain(name(plain(o, if (i > 0) { "," } else { "" }, 0), t.pairs[i].key), ":", 0), t.pairs[i].value), t, i + 1);
+}
+ListBuf(UInt(8)) array(ListBuf(UInt(8)) o, List(TomlValue) v, Int i) {
+    if (i >= v.len()) { return plain(o, "]", 0); }
+    return array(value(plain(o, if (i > 0) { "," } else { "" }, 0), v[i]), v, i + 1);
+}
+// inf and nan, which JSON has not, come out as null
+Str real(Float v) { return if (v - v == 0.0) { f"{v}" } else { "null" }; }
+ListBuf(UInt(8)) value(ListBuf(UInt(8)) o, TomlValue v) {
+    if (tm_is_table(v)) { return table(plain(o, "{", 0), tm_table(v), 0); }
+    if (tm_is_array(v)) { return array(plain(o, "[", 0), tm_items(v), 0); }
+    if (tm_is_text(v)) { return name(o, tm_text(v)); }
+    return plain(o, match v { TInt(x) => f"{x.n}", TReal(x) => real(x.n), TBool(x) => if (x.b) { "true" } else { "false" }, _ => "null" }, 0);
+}
+
+// ─── Reading ───────────────────────────────────────────────────────────
+
+List(Str) lines_of(Str s, Int from, Int i, List(Str) o) {
+    if (i >= str_len(s)) { return o.concat([str_slice(s, from, i)]); }
+    if (str_char_at(s, i) == 10) { return lines_of(s, i + 1, i + 1, o.concat([str_slice(s, from, i)])); }
+    return lines_of(s, from, i + 1, o);
+}
+Int count_lines(Str s, Int i, Int stop, Int n) { if (i >= stop || i >= str_len(s)) { return n; } return count_lines(s, i + 1, stop, if (str_char_at(s, i) == 10) { n + 1 } else { n }); }
+// resid-toml ends what it says with the letter it stopped at, if it knows it.
+Int last_number(Str s, Int i) { if (i > 0 && str_char_at(s, i - 1) >= 48 && str_char_at(s, i - 1) <= 57) { return last_number(s, i - 1); } return i; }
+Int whole(Str s, Int i, Int o) { if (i >= str_len(s) || o > 1000000000) { return o; } return whole(s, i + 1, o * 10 + str_char_at(s, i) - 48); }
+Str toml_wrong(Str file, Str text, Str why) {
+    Int d = last_number(why, str_len(why));
+    if (d >= str_len(why) || d < 4 || str_slice(why, d - 4, d) != " at ") { return f"{file}: {why}"; }
+    return f"{file}:{count_lines(text, 0, whole(why, d, 0), 1)}: {str_slice(why, 0, d - 4)}";
+}
+pub Result(Note, Str) toml_note(Str file, Str text) {
+    if (str_len(text) > 16777216) { return Err(f"{file}: it is longer than 16 MB"); }
+    return match toml_parse(text) {
+        Err(e) => Err(toml_wrong(file, text, e.msg)),
+        Ok(t) => match json_read(table(plain(ListBuf(), "{", 0), t, 0).finish()) { Err(e) => Err(f"{file}: {e}"), Ok(j) => Ok(Note { .file = file, .j = j, .lines = lines_of(text, 0, 0, []) }) }
+    };
+}
+Int byte_lines(List(UInt(8)) b, Int i, Int stop, Int n) { if (i >= stop || i >= b.len()) { return n; } return byte_lines(b, i + 1, stop, if ((Int)b[i] == 10) { n + 1 } else { n }); }
+Str json_wrong(Str file, List(UInt(8)) b, Str why) {
+    if (!str_starts_with(why, "byte ")) { return f"{file}: {why}"; }
+    Int e = blank(why, 5);
+    return f"{file}:{byte_lines(b, 0, whole(str_slice(why, 5, e), 0, 0), 1)}: what is here fits nothing";
+}
+Int blank(Str s, Int i) { if (i >= str_len(s) || str_char_at(s, i) == 32) { return i; } return blank(s, i + 1); }
+pub Result(Note, Str) json_note(Str file, List(UInt(8)) b) { return match json_read(b) { Err(e) => Err(json_wrong(file, b, e)), Ok(j) => Ok(Note { .file = file, .j = j, .lines = [] }) }; }
+
+// ─── Where a value stands ──────────────────────────────────────────────
+
+// The way from node `at` down to node n: names, and numbers in lists as "#3".
+List(Str) way(Json j, Int at, Int n, List(Str) o) {
+    if (at == n || (Int)j.next[at] <= n) { return o; }
+    Int k = json_kind(j, at);
+    return if (k == 1) { through(j, at + 1, n, 0, true, o) } else { if (k == 2) { through(j, at + 1, n, 0, false, o) } else { o } };
+}
+List(Str) through(Json j, Int c, Int n, Int i, Bool named, List(Str) o) {
+    Int v = if (named) { c + 1 } else { c };
+    if ((Int)j.next[v] <= n) { return through(j, (Int)j.next[v], n, i + 1, named, o); }
+    return way(j, v, max(v, n), o.concat([if (named) { json_str(j, c) } else { f"#{i}" }]));
+}
+pub Str note_way(Note t, Int n) { return shown_way(way(t.j, 0, n, []), 0, ""); }
+Str shown_way(List(Str) w, Int i, Str o) {
+    if (i >= w.len()) { return o; }
+    Str p = w[i];
+    return shown_way(w, i + 1, if (str_starts_with(p, "#")) { o + "[" + str_slice(p, 1, str_len(p)) + "]" } else { if (o == "") { p } else { o + "." + p } });
+}
+
+// The names a line starts with, `a."b c".d`, up to `stop` (= or ]).
+type Names = { List(Str) names; Bool good; };
+Names names_at(Str s, Int i, Int stop, Str cur, Bool any, List(Str) o) {
+    if (i >= str_len(s)) { return Names { .names = o, .good = false }; }
+    Int c = str_char_at(s, i);
+    if (c == stop) { return Names { .names = if (any) { o.concat([cur]) } else { o }, .good = any }; }
+    if (c == 32 || c == 9) { return names_at(s, i + 1, stop, cur, any, o); }
+    if (c == 46) { return names_at(s, i + 1, stop, "", false, o.concat([cur])); }
+    if (c == 34 || c == 39) {
+        Int e = closing(s, i + 1, c);
+        return names_at(s, e + 1, stop, str_slice(s, i + 1, min(e, str_len(s))), true, o);
+    }
+    if (c == 35 || c == 44 || c == 91 || c == 123) { return Names { .names = o, .good = false }; }
+    return names_at(s, i + 1, stop, cur + str_slice(s, i, i + 1), true, o);
+}
+Int closing(Str s, Int i, Int q) { if (i >= str_len(s) || str_char_at(s, i) == q) { return i; } return closing(s, i + 1, q); }
+Int past(Str s, Int i) { if (i < str_len(s) && (str_char_at(s, i) == 32 || str_char_at(s, i) == 9)) { return past(s, i + 1); } return i; }
+Bool begins(List(Str) w, List(Str) p, Int i) { if (i >= p.len()) { return true; } if (i >= w.len() || w[i] != p[i]) { return false; } return begins(w, p, i + 1); }
+Bool has_three(Str s, Int i, Str q, Bool odd) { if (i + 3 > str_len(s)) { return odd; } if (str_slice(s, i, i + 3) == q) { return has_three(s, i + 3, q, !odd); } return has_three(s, i + 1, q, odd); }
+
+// How many brackets are open after this line, `d` before it.
+Int open_after(Str s, Int i, Int q, Int d) {
+    if (i >= str_len(s)) { return d; }
+    Int c = str_char_at(s, i);
+    if (q != 0) { return if (c == 92 && q == 34) { open_after(s, i + 2, q, d) } else { open_after(s, i + 1, if (c == q) { 0 } else { q }, d) }; }
+    if (c == 35) { return d; }
+    if (c == 34 || c == 39) { return open_after(s, i + 1, c, d); }
+    return open_after(s, i + 1, 0, if (c == 91 || c == 123) { d + 1 } else { if (c == 93 || c == 125) { d - 1 } else { d } });
+}
+
+// The line whose names go furthest along `w`. `under`: the header's names;
+// `nth`: how many [[headers]] of that name there were.
+type Best = { Int line; Int far; };
+Best line_of(List(Str) l, List(Str) w, Int i, List(Str) under, Map(Str, Int) nth, Bool in_text, Int open, Best b) {
+    if (i >= l.len()) { return b; }
+    Str s = l[i];
+    Bool ends = has_three(s, 0, "\"\"\"", false) || has_three(s, 0, "'''", false);
+    if (in_text) { return line_of(l, w, i + 1, under, nth, !ends, open, b); }
+    if (open > 0) { return line_of(l, w, i + 1, under, nth, ends, open_after(s, 0, 0, open), b); }
+    Int p = past(s, 0);
+    if (p < str_len(s) && str_char_at(s, p) == 91) {
+        Bool many = p + 1 < str_len(s) && str_char_at(s, p + 1) == 91;
+        Names h = names_at(s, if (many) { p + 2 } else { p + 1 }, 93, "", false, []);
+        Str key = str_join(h.names, "\n");
+        Int n = nth.get(key) else { 0 };
+        List(Str) u = numbered(h.names, 0, "", nth, []);
+        List(Str) here = if (many) { u.concat([f"#{n}"]) } else { u };
+        return line_of(l, w, i + 1, here, if (many) { nth.insert(key, n + 1) } else { nth }, false, 0, better(b, w, here, i + 1));
+    }
+    Names k = names_at(s, p, 61, "", false, []);
+    return line_of(l, w, i + 1, under, nth, ends, open_after(s, 0, 0, 0), if (k.good) { better(b, w, under.concat(k.names), i + 1) } else { b });
+}
+// A header below a [[list]] is of its last table.
+List(Str) numbered(List(Str) h, Int i, Str key, Map(Str, Int) nth, List(Str) o) {
+    if (i >= h.len()) { return o; }
+    Str k = if (i == 0) { h[i] } else { key + "\n" + h[i] };
+    Int n = nth.get(k) else { 0 };
+    return numbered(h, i + 1, k, nth, if (n > 0 && i + 1 < h.len()) { o.concat([h[i], f"#{n - 1}"]) } else { o.concat([h[i]]) });
+}
+Best better(Best b, List(Str) w, List(Str) here, Int line) {
+    // `a.b = 1` is where a stands too, if nothing says it better
+    Int far = if (begins(w, here, 0)) { here.len() } else { if (begins(here, w, 0)) { w.len() } else { 0 } };
+    return if (far > b.far) { Best { .line = line, .far = far } } else { b };
+}
+
+/// What is wrong with node n, with the file, the line and the way to it.
+pub Str note_wrong(Note t, Int n, Str why) {
+    Map(Str, Int) none = {};
+    Int line = if (t.lines.len() == 0) { byte_lines(t.j.b, 0, (Int)t.j.at[n], 1) } else { line_of(t.lines, way(t.j, 0, n, []), 0, [], none, false, 0, Best { .line = 1, .far = 0 }).line };
+    Str w = note_way(t, n);
+    return f"{t.file}:{line}: " + (if (w == "") { why } else { w + ": " + why });
+}
+
+Str tried(Str s, Str a, Str b) {
+    return match toml_note("f", s) { Err(e) => e, Ok(t) => tried_at(t, json_get(t.j, 0, a), b) };
+}
+Str tried_at(Note t, Int n, Str b) { return note_wrong(t, if (json_kind(t.j, n) == 2) { json_get(t.j, json_items(t.j, n)[1], b) } else { json_get(t.j, n, b) }, "x"); }
+test "a value's line is found by its name" {
+    Str s = "# a\n[one]\nk = 1\n\n[ \"two\" ]\ntext = \"\"\"\n[one]\nk = 2\n\"\"\"\nat = [\n  1,\n  [2]\n]\nk.z = 3 # k = 4\n[[m]]\nk = 1\n[m.in]\nk = 2\n[[m]]\nj = 1\nk = 3\n";
+    expect(tried(s, "one", "k")).toEqual("f:3: one.k: x");
+    expect(tried(s, "two", "k")).toEqual("f:14: two.k: x");
+    expect(tried(s, "two", "at")).toEqual("f:10: two.at: x");
+    expect(tried(s, "m", "k")).toEqual("f:21: m[1].k: x");
+    expect(tried("a = 1\nb 2", "", "")).toEqual("f:2: expected =");
+    expect(match json_note("g", [(UInt(8))91, (UInt(8))10, (UInt(8))120]) { Err(e) => e, Ok(_) => "" }).toEqual("g:2: what is here fits nothing");
+}

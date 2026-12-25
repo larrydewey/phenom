@@ -1,0 +1,40 @@
+// show TABLES SCENE...: the packs of these tables and scenes as the game reads
+// them, or why it does not.
+import "data/rows.resid";
+import "data/rows_read.resid";
+Str element(Element e) { return match e { Fire => "fire", DeepFrost => "deep frost" }; }
+Str effects(List(Effect) e, Int i, Str o) { if (i >= e.len()) { return o + "]"; } return effects(e, i + 1, o + (if (i > 0) { " " } else { "" }) + effect(e[i])); }
+Str effect(Effect e) { return match e { Nothing => "-", Harm(h) => f"{h.much} {element(h.of)}", EffectBoth(l) => effects(l, 0, "["), Says(s) => s }; }
+Str any(Rows r, Any a) { return match a { AnOre(o) => "ore " + r.ores[o + 0].id, AGem(g) => "gem " + r.gems[g + 0].id }; }
+@requires(terminal)
+Int ores(Rows r, Int i) { if (i >= r.ores.len()) { return 0; } Ore o = r.ores[i]; println(f"{o.id}: {o.name}, tier {o.tier}, after {after(r, o.after)}, red {o.red}"); return ores(r, i + 1); }
+@requires(terminal)
+Int gems(Rows r, Int i) { if (i >= r.gems.len()) { return 0; } Gem g = r.gems[i]; println(f"{g.id}: luck {g.luck}, " + effects(g.does, 0, "[")); return gems(r, i + 1); }
+Str needs(Rows r, Int i, Str o) { if (i >= r.world.start.len()) { return o; } return needs(r, i + 1, o + f" {r.world.start[i].many} of {any(r, r.world.start[i].what)}"); }
+Str after(Rows r, Option(OreRow) o) { return match o { Some(a) => r.ores[a + 0].id, None => "none" }; }
+Str behind(Scene s, Option(DoorRow) o) { return match o { Some(d) => s.door[d + 0].id, None => "nothing" }; }
+Str to(Option(SceneAsset) o) { return match o { Some(s) => s + "", None => "nowhere" }; }
+Str map(Option(PicAsset) o) { return match o { Some(s) => s + "", None => "no map" }; }
+Str spot(Spot p) { return f"{p.x} {p.y} {p.z}"; }
+@requires(terminal)
+Int doors(Scene s, Int i) { if (i >= s.door.len()) { return 0; } Door d = s.door[i]; println(f"  door {d.id} at {spot(d.at)} turn {d.turn} to {to(d.leads_to)}" + (if (d.locked) { ", locked" } else { "" })); return doors(s, i + 1); }
+@requires(terminal)
+Int rocks(Rows r, Scene s, Int i) { if (i >= s.rock.len()) { return 0; } Rock k = s.rock[i]; println(f"  rock {k.id} at {spot(k.at)} of {r.ores[k.of + 0].id} behind {behind(s, k.behind)}"); return rocks(r, s, i + 1); }
+@requires(args, filesystem(readonly), terminal)
+Int scenes(Rows r, Int i) {
+    if (args.get(i) == "") { return 0; }
+    Int _a = match scene_read(filesystem.read_bytes_u8(args.get(i)), r) { Err(e) => told("none: " + e), Ok(s) => told(f"scene {s.scene.version}") + doors(s, 0) + rocks(r, s, 0) };
+    return scenes(r, i + 1);
+}
+@requires(terminal)
+Int told(Str s) { println(s); return 0; }
+@requires(terminal)
+Int all(Rows r) { return ores(r, 0) + gems(r, 0) + told(f"{r.world.seed} {r.world.rains} {r.world.grid.len()} {r.world.grid[0]} {r.world.most}{needs(r, 0, "")} {map(r.world.map)}"); }
+// each FILE...: `good` or why not, for damaged tables.
+@requires(args, filesystem(readonly), terminal)
+Int each(Int i) { if (args.get(i) == "") { return 0; } println(match rows_read(filesystem.read_bytes_u8(args.get(i))) { Err(e) => "none: " + e, Ok(_) => "good" }); return each(i + 1); }
+@requires(args, filesystem(readonly), terminal)
+Int main() {
+    if (args.get(1) == "each") { return each(2); }
+    return match rows_read(filesystem.read_bytes_u8(args.get(1))) { Err(e) => told("none: " + e), Ok(r) => all(r) + scenes(r, 2) };
+}

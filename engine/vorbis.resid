@@ -1,0 +1,567 @@
+// Vorbis I, unpacked: the packets of a sound to samples. What holds them is no
+// matter here (bake/ogg.resid). Reading is total. Floors of the first kind,
+// which no encoder has written since 2001, are refused.
+import "fmath.resid";
+
+// ─── Bits, the lowest first ────────────────────────────────────────────
+
+Int byte_at(List(UInt(8)) b, Int i) { return if (i < b.len()) { (Int)b[i] } else { 0 }; }
+// At least 32 bits from bit `at` on; past the end they are 0.
+Int peek(List(UInt(8)) b, Int at) {
+    Int i = at >> 3;
+    Int v = if (i + 5 <= b.len()) { (Int)b[i] | ((Int)b[i + 1] << 8) | ((Int)b[i + 2] << 16) | ((Int)b[i + 3] << 24) | ((Int)b[i + 4] << 32) }
+        else { byte_at(b, i) | (byte_at(b, i + 1) << 8) | (byte_at(b, i + 2) << 16) | (byte_at(b, i + 3) << 24) | (byte_at(b, i + 4) << 32) };
+    return v >> (at & 7);
+}
+Int take(List(UInt(8)) b, Int at, Int n) { return peek(b, at) & ((1 << n) - 1); }
+// How many bits hold v.
+Int width(Int v) { return if (v <= 0) { 0 } else { 1 + width(v >> 1) }; }
+
+// ─── Books ─────────────────────────────────────────────────────────────
+
+/// A code for `entries` numbers, each of which may stand for `dims` values.
+/// `fast` is by the next ten bits: number * 64 + its length, or -1 - the
+/// place in `tree` to go on from. `tree` holds two ways at each place: 0
+/// nowhere, a place, or -1 - number.
+type Book = { Int dims; Int entries; List(Int(32)) fast; List(Int(32)) tree; List(Float(32)) values; };
+
+// A number that is no code: its length ends any packet.
+Int astray() { return 63; }
+
+Int deeper(List(Int(32)) tree, List(UInt(8)) b, Int at, Int node, Int n) {
+    if (n > 32) { return astray(); }
+    Int v = (Int)tree[node * 2 + (take(b, at + n, 1))];
+    if (v == 0) { return astray(); } if (v < 0) { return (-1 - v) * 64 + n + 1; } return deeper(tree, b, at, v, n + 1);
+}
+// The next number * 64 + how many bits it took.
+Int pick(Book k, List(UInt(8)) b, Int at) {
+    Int v = (Int)k.fast[peek(b, at) & 1023];
+    return if (v >= 0) { v } else { deeper(k.tree, b, at, -1 - v, 10) };
+}
+
+// Lengths: 0 is a number without a code.
+type Lens = { List(Int(32)) v; Int at; Bool ok; };
+Lens lengths(List(UInt(8)) b, Int at, Int n, Bool gaps, List(Int(32)) o) {
+    if (o.len() >= n) { return Lens { .v = o, .at = at, .ok = true }; }
+    if (at > b.len() * 8) { return Lens { .v = [], .at = at, .ok = false }; }
+    if (gaps && take(b, at, 1) == 0) { return lengths(b, at + 1, n, gaps, o.concat([(Int(32))0])); }
+    Int from = if (gaps) { at + 1 } else { at };
+    return lengths(b, from + 5, n, gaps, o.concat([(Int(32))(take(b, from, 5) + 1)]));
+}
+Lens runs(List(UInt(8)) b, Int at, Int n, Int len, List(Int(32)) o) {
+    if (o.len() >= n) { return Lens { .v = o, .at = at, .ok = true }; }
+    Int w = width(n - o.len());
+    Int many = take(b, at, w);
+    if (at > b.len() * 8 || len > 32 || o.len() + many > n) { return Lens { .v = [], .at = at, .ok = false }; }
+    return runs(b, at + w, n, len + 1, o.grow(many, (Int(32))len));
+}
+
+// Each number gets the lowest code of its length still free. `free[l]` is one
+// more than such a code, its first bit the highest of 32; 0 is none.
+type Tree = { List(Int(32)) t; Bool ok; };
+Int nearest(List(Int) free, Int l) { if (l < 0) { return -1; } if (free[l] != 0) { return l; } return nearest(free, l - 1); }
+List(Int) split(List(Int) free, Int code, Int y, Int z) { if (y <= z) { return free; } return split(free.with(y, code + (1 << (32 - y))), code, y - 1, z); }
+List(Int(32)) hang(List(Int(32)) t, Int code, Int len, Int node, Int n, Int number) {
+    Int way = node * 2 + ((code >> (31 - n)) & 1);
+    if (n + 1 >= len) { return t.with(way, (Int(32))(-1 - number)); }
+    Int next = (Int)t[way];
+    if (next > 0) { return hang(t, code, len, next, n + 1, number); }
+    Int made = t.len() / 2;
+    return hang(t.with(way, (Int(32))made).concat([(Int(32))0, (Int(32))0]), code, len, made, n + 1, number);
+}
+Tree grown(List(Int(32)) lens, Int i, List(Int) free, List(Int(32)) t) {
+    if (i >= lens.len()) { return Tree { .t = t, .ok = nearest(free, 32) < 0 }; }
+    Int l = (Int)lens[i];
+    if (l == 0) { return grown(lens, i + 1, free, t); }
+    Int z = nearest(free, l);
+    if (z < 0) { return Tree { .t = [], .ok = false }; }
+    Int code = free[z];
+    return grown(lens, i + 1, split(free.with(z, 0), code, l, z), hang(t, code - 1, l, 0, 0, i));
+}
+Int used(List(Int(32)) l, Int i, Int n) { if (i >= l.len()) { return n; } return used(l, i + 1, if ((Int)l[i] > 0) { n + 1 } else { n }); }
+Int first_used(List(Int(32)) l, Int i) { if ((Int)l[i] > 0) { return i; } return first_used(l, i + 1); }
+Int walked(List(Int(32)) t, Int bits, Int node, Int n) {
+    if (n >= 10) { return -1 - node; }
+    Int v = (Int)t[node * 2 + ((bits >> n) & 1)];
+    if (v == 0) { return astray(); } if (v < 0) { return (-1 - v) * 64 + n + 1; } return walked(t, bits, v, n + 1);
+}
+List(Int(32)) quick(List(Int(32)) t, Int i, ListBuf(Int(32)) o) { if (i >= 1024) { return o.finish(); } return quick(t, i + 1, o.push((Int(32))walked(t, i, 0, 0))); }
+
+// The largest r whose dims-th power is at most n.
+Int power(Int r, Int d, Int most, Int v) { if (d <= 0 || v > most) { return v; } return power(r, d - 1, most, v * r); }
+Int root(Int n, Int dims, Int r) { if (power(r + 1, dims, n, 1) > n) { return r; } return root(n, dims, r + 1); }
+
+Float two_to(Int e, Float v) { if (e > 0) { return two_to(e - 1, v * 2.0); } if (e < 0) { return two_to(e + 1, v * 0.5); } return v; }
+Float unpacked(Int v) {
+    Float m = (Float)(v & 2097151);
+    return two_to(((v >> 21) & 1023) - 788, if ((v >> 31) != 0) { 0.0 - m } else { m });
+}
+List(Int) taken(List(UInt(8)) b, Int at, Int w, Int n, ListBuf(Int) o) { if (n <= 0) { return o.finish(); } return taken(b, at + w, w, n - 1, o.push(take(b, at, w))); }
+// Every value of every number. `r`: 0 when each has its own, else they are
+// made of the same r values.
+List(Float(32)) spread(List(Int) m, Int r, Int dims, Int n, Float low, Float step, Bool sum, Int e, Int d, Int over, Float last, ListBuf(Float(32)) o) {
+    if (d >= dims) { return spread(m, r, dims, n, low, step, sum, e + 1, 0, 1, 0.0, o); }
+    if (e >= n) { return o.finish(); }
+    Int x = if (r > 0) { (e / over) % r } else { e * dims + d };
+    Float v = (Float)m[x] * step + low + last;
+    return spread(m, r, dims, n, low, step, sum, e, d + 1, if (r > 0) { over * r } else { 1 }, if (sum) { v } else { 0.0 }, o.push((Float(32))v));
+}
+
+type Books = { List(Book) k; Int at; Int left; Str why; };
+Books wrong(Str why) { return Books { .k = [], .at = 0, .left = 0, .why = why }; }
+Books books(List(UInt(8)) b, Int at, Int n, Int left, List(Book) o) {
+    if (o.len() >= n) { return Books { .k = o, .at = at, .left = left, .why = "" }; }
+    if (at > b.len() * 8 || take(b, at, 24) != 5653314) { return wrong("its books are cut"); }
+    Int dims = take(b, at + 24, 16);
+    Int entries = take(b, at + 40, 24);
+    if (dims < 1 || entries < 1 || dims * entries > left) { return wrong("a book is empty or too large"); }
+    Bool sorted = take(b, at + 64, 1) == 1;
+    Lens l = if (sorted) { runs(b, at + 70, entries, take(b, at + 65, 5) + 1, []) } else { lengths(b, at + 66, entries, take(b, at + 65, 1) == 1, []) };
+    if (!l.ok) { return wrong("a book's lengths are cut"); }
+    Int count = used(l.v, 0, 0);
+    List(Int) none = [];
+    List(Int(32)) stem = [(Int(32))0, (Int(32))0];
+    Tree full = if (count == 0) { Tree { .t = stem, .ok = true } } else { if (count == 1) { alone(l.v) } else { grown(l.v, 0, none.grow(33, 0).with(0, 1), stem) } };
+    if (!full.ok) { return wrong("a book's codes do not fit together"); }
+    Int kind = take(b, l.at, 4);
+    if (kind > 2) { return wrong("a book of a kind that is none"); }
+    if (kind == 0) { return books(b, l.at + 4, n, left - dims * entries, o.concat([Book { .dims = dims, .entries = entries, .fast = quick(full.t, 0, ListBuf()), .tree = full.t, .values = [] }])); }
+    Float low = unpacked(take(b, l.at + 4, 32));
+    Float step = unpacked(take(b, l.at + 36, 32));
+    Int w = take(b, l.at + 68, 4) + 1;
+    Bool sum = take(b, l.at + 72, 1) == 1;
+    Int r = if (kind == 1) { root(entries, dims, 0) } else { 0 };
+    Int many = if (kind == 1) { r } else { entries * dims };
+    if (l.at + 73 + many * w > b.len() * 8) { return wrong("a book's values are cut"); }
+    List(Int) m = taken(b, l.at + 73, w, many, ListBuf());
+    return books(b, l.at + 73 + many * w, n, left - dims * entries, o.concat([Book { .dims = dims, .entries = entries, .fast = quick(full.t, 0, ListBuf()), .tree = full.t, .values = spread(m, r, dims, entries, low, step, sum, 0, 0, 1, 0.0, ListBuf()) }]));
+}
+// The one number of a book with one: a bit, whatever it is.
+Tree alone(List(Int(32)) l) {
+    Int n = first_used(l, 0);
+    return Tree { .t = [(Int(32))(-1 - n), (Int(32))(-1 - n)], .ok = (Int)l[n] == 1 };
+}
+
+// ─── How the rest is laid out ──────────────────────────────────────────
+
+/// The outline of a spectrum: heights at places `xs`, in classes of so many
+/// (`class_dims`), each from one of 2^`class_subs` books (class * 8 + which;
+/// -1 is height 0), which `class_book` says. `low` and `high` are each
+/// place's neighbours among those before it, `order` the places from left.
+type Floor = { List(Int) parts; List(Int) class_dims; List(Int) class_subs; List(Int) class_book; List(Int) sub_books; Int steep; List(Int) xs; List(Int) low; List(Int) high; List(Int) order; };
+/// The fine shape: from `from` to `to` in pieces of `size`, each of a class
+/// that says which book each of 8 passes uses (class * 8 + pass; -1 none).
+type Rest = { Int kind; Int from; Int to; Int size; Int classes; Int book; List(Int) pass_books; };
+type Mapping = { List(Int) loud; List(Int) side; List(Int) sub_of; List(Int) sub_floor; List(Int) sub_rest; };
+/// For blocks of `m` values a channel: turning, order, and the slope.
+type Turn = { Int m; List(Float) twist; List(Float) after; List(Float) wheel; List(Int(32)) mixed; List(Float) slope; };
+
+/// A sound's settings: all that its packets need.
+pub type Vorbis = { Int ways; Int rate; List(Book) all_books; List(Floor) all_floors; List(Rest) all_rests; List(Mapping) all_maps; List(Bool) mode_long; List(Int) mode_map; List(Float) tenth; Turn short; Turn long; };
+
+type Ints = { List(Int) v; Int at; Bool ok; };
+Int most(List(Int) v, Int i, Int m) { if (i >= v.len()) { return m; } return most(v, i + 1, max(m, v[i])); }
+
+type Classes = { List(Int) dims; List(Int) subs; List(Int) book; List(Int) subbooks; Int at; Bool ok; };
+Classes classes(List(UInt(8)) b, Int at, Int n, Int books, Classes c) {
+    if (c.dims.len() >= n) { return Classes { .dims = c.dims, .subs = c.subs, .book = c.book, .subbooks = c.subbooks, .at = at, .ok = c.ok }; }
+    Int s = take(b, at + 3, 2);
+    Int master = if (s > 0) { take(b, at + 5, 8) } else { 0 };
+    Int from = if (s > 0) { at + 13 } else { at + 5 };
+    Ints w = which(b, from, 1 << s, books, 0, [], c.ok && master < books);
+    return classes(b, w.at, n, books, Classes { .dims = c.dims.concat([take(b, at, 3) + 1]), .subs = c.subs.concat([s]), .book = c.book.concat([master]), .subbooks = c.subbooks.concat(w.v), .at = 0, .ok = w.ok });
+}
+Ints which(List(UInt(8)) b, Int at, Int n, Int books, Int i, List(Int) o, Bool ok) {
+    if (i >= 8) { return Ints { .v = o, .at = at, .ok = ok }; }
+    if (i >= n) { return which(b, at, n, books, i + 1, o.concat([-1]), ok); }
+    Int k = take(b, at, 8) - 1;
+    return which(b, at + 8, n, books, i + 1, o.concat([k]), ok && k < books);
+}
+List(Int) places(List(UInt(8)) b, Int at, Int w, List(Int) parts, List(Int) dims, Int p, Int d, List(Int) o) {
+    if (p >= parts.len()) { return o; }
+    if (d >= dims[parts[p]]) { return places(b, at, w, parts, dims, p + 1, 0, o); }
+    return places(b, at + w, w, parts, dims, p, d + 1, o.concat([take(b, at, w)]));
+}
+// The nearest place on one side of xs[i] among those before it.
+Int beside(List(Int) xs, Int i, Int j, Bool below, Int best) {
+    if (j >= i) { return best; }
+    Bool fits = if (below) { xs[j] < xs[i] && (best < 0 || xs[j] > xs[best]) } else { xs[j] > xs[i] && (best < 0 || xs[j] < xs[best]) };
+    return beside(xs, i, j + 1, below, if (fits) { j } else { best });
+}
+List(Int) besides(List(Int) xs, Int i, Bool below, List(Int) o) { if (i >= xs.len()) { return o; } return besides(xs, i + 1, below, o.concat([beside(xs, i, 0, below, -1)])); }
+Int next_after(List(Int) xs, Int than, Int j, Int best) { if (j >= xs.len()) { return best; } return next_after(xs, than, j + 1, if (xs[j] > than && (best < 0 || xs[j] < xs[best])) { j } else { best }); }
+List(Int) from_left(List(Int) xs, Int than, List(Int) o) {
+    Int j = next_after(xs, than, 0, -1);
+    if (j < 0) { return o; } return from_left(xs, xs[j], o.concat([j]));
+}
+
+type Floors = { List(Floor) f; Int at; Str why; };
+Floors floors(List(UInt(8)) b, Int at, Int n, Int books, List(Floor) o) {
+    if (o.len() >= n) { return Floors { .f = o, .at = at, .why = "" }; }
+    Int kind = take(b, at, 16);
+    if (kind != 1 || at > b.len() * 8) { return Floors { .f = [], .at = at, .why = if (kind == 0) { "it has floors of the first kind" } else { "its floors are wrong" } }; }
+    Int parts = take(b, at + 16, 5);
+    List(Int) p = taken(b, at + 21, 4, parts, ListBuf());
+    List(Int) e = [];
+    Classes c = classes(b, at + 21 + parts * 4, most(p, 0, -1) + 1, books, Classes { .dims = e, .subs = e, .book = e, .subbooks = e, .at = 0, .ok = true });
+    Int w = take(b, c.at + 2, 4);
+    List(Int) xs = places(b, c.at + 6, w, p, c.dims, 0, 0, [0, 1 << w]);
+    List(Int) order = from_left(xs, -1, []);
+    if (!c.ok || xs.len() > 65 || order.len() != xs.len()) { return Floors { .f = [], .at = at, .why = "a floor is wrong" }; }
+    return floors(b, c.at + 6 + (xs.len() - 2) * w, n, books, o.concat([Floor { .parts = p, .class_dims = c.dims, .class_subs = c.subs, .class_book = c.book, .sub_books = c.subbooks, .steep = take(b, c.at, 2) + 1, .xs = xs, .low = besides(xs, 0, true, []), .high = besides(xs, 0, false, []), .order = order }]));
+}
+
+Ints cascades(List(UInt(8)) b, Int at, Int n, List(Int) o) {
+    if (o.len() >= n) { return Ints { .v = o, .at = at, .ok = true }; }
+    Bool more = take(b, at + 3, 1) == 1;
+    return cascades(b, if (more) { at + 9 } else { at + 4 }, n, o.concat([take(b, at, 3) | (if (more) { take(b, at + 4, 5) << 3 } else { 0 })]));
+}
+Ints passes(List(UInt(8)) b, Int at, List(Int) cs, List(Book) books, Int i, List(Int) o, Bool ok) {
+    if (i >= cs.len() * 8) { return Ints { .v = o, .at = at, .ok = ok }; }
+    if (((cs[i >> 3] >> (i & 7)) & 1) == 0) { return passes(b, at, cs, books, i + 1, o.concat([-1]), ok); }
+    Int k = take(b, at, 8);
+    return passes(b, at + 8, cs, books, i + 1, o.concat([k]), ok && k < books.len() && books[k].values.len() > 0);
+}
+Bool divide(List(Book) books, List(Int) ks, Int i, Int size) { if (i >= ks.len()) { return true; } if (ks[i] >= 0 && size % books[ks[i]].dims != 0) { return false; } return divide(books, ks, i + 1, size); }
+type Rests = { List(Rest) r; Int at; Str why; };
+Rests rests(List(UInt(8)) b, Int at, Int n, List(Book) books, List(Rest) o) {
+    if (o.len() >= n) { return Rests { .r = o, .at = at, .why = "" }; }
+    Int kind = take(b, at, 16);
+    Int from = take(b, at + 16, 24);
+    Int to = take(b, at + 40, 24);
+    Int size = take(b, at + 64, 24) + 1;
+    Int cl = take(b, at + 88, 6) + 1;
+    Int book = take(b, at + 94, 8);
+    Ints cs = cascades(b, at + 102, cl, []);
+    Ints ps = passes(b, cs.at, cs.v, books, 0, [], true);
+    if (kind > 2 || at > b.len() * 8 || to < from || !ps.ok || book >= books.len() || !divide(books, ps.v, 0, size)) { return Rests { .r = [], .at = at, .why = "a residue is wrong" }; }
+    return rests(b, ps.at, n, books, o.concat([Rest { .kind = kind, .from = from, .to = to, .size = size, .classes = cl, .book = book, .pass_books = ps.v }]));
+}
+
+type Maps = { List(Mapping) m; Int at; Str why; };
+List(Int) every(List(UInt(8)) b, Int at, Int step, Int w, Int n, ListBuf(Int) o) { if (n <= 0) { return o.finish(); } return every(b, at + step, step, w, n - 1, o.push(take(b, at, w))); }
+Bool pairs(List(Int) a, List(Int) c, Int i, Int ways) { if (i >= a.len()) { return true; } if (a[i] == c[i] || a[i] >= ways || c[i] >= ways) { return false; } return pairs(a, c, i + 1, ways); }
+Maps maps(List(UInt(8)) b, Int at, Int n, Int ways, Int fs, Int rs, List(Mapping) o) {
+    if (o.len() >= n) { return Maps { .m = o, .at = at, .why = "" }; }
+    Int a = at + 17;
+    Bool parted = take(b, at + 16, 1) == 1;
+    Int subs = if (parted) { take(b, a, 4) + 1 } else { 1 };
+    Int c = if (parted) { a + 4 } else { a };
+    Bool pairing = take(b, c, 1) == 1;
+    Int steps = if (pairing) { take(b, c + 1, 8) + 1 } else { 0 };
+    Int w = width(ways - 1);
+    Int d = if (pairing) { c + 9 } else { c + 1 };
+    List(Int) loud = every(b, d, w * 2, w, steps, ListBuf());
+    List(Int) side = every(b, d + w, w * 2, w, steps, ListBuf());
+    Int e = d + steps * w * 2;
+    List(Int) none = [];
+    List(Int) mux = if (subs > 1) { taken(b, e + 2, 4, ways, ListBuf()) } else { none.grow(ways, 0) };
+    Int f = if (subs > 1) { e + 2 + ways * 4 } else { e + 2 };
+    List(Int) sf = every(b, f + 8, 24, 8, subs, ListBuf());
+    List(Int) sr = every(b, f + 16, 24, 8, subs, ListBuf());
+    if (take(b, at, 16) != 0 || take(b, e, 2) != 0 || f > b.len() * 8 || !pairs(loud, side, 0, ways) || most(mux, 0, 0) >= subs || most(sf, 0, 0) >= fs || most(sr, 0, 0) >= rs) { return Maps { .m = [], .at = at, .why = "a mapping is wrong" }; }
+    return maps(b, f + subs * 24, n, ways, fs, rs, o.concat([Mapping { .loud = loud, .side = side, .sub_of = mux, .sub_floor = sf, .sub_rest = sr }]));
+}
+
+List(Bool) set(List(Int) v, Int i, List(Bool) o) { if (i >= v.len()) { return o; } return set(v, i + 1, o.concat([v[i] != 0])); }
+
+// ─── Turning a spectrum into sound ─────────────────────────────────────
+
+Float pi() { return 3.14159265358979323846; }
+List(Float) circle(Int i, Int n, Float from, Float by, ListBuf(Float) o) {
+    if (i >= n) { return o.finish(); }
+    Float a = (from + (Float)i) * by;
+    return circle(i + 1, n, from, by, o.push(fm_cos(a)).push(0.0 - fm_sin(a)));
+}
+Int flipped(Int v, Int w, Int o) { if (w <= 0) { return o; } return flipped(v >> 1, w - 1, (o << 1) | (v & 1)); }
+List(Int(32)) flips(Int i, Int n, Int w, ListBuf(Int(32)) o) { if (i >= n) { return o.finish(); } return flips(i + 1, n, w, o.push((Int(32))flipped(i, w, 0))); }
+List(Float) slopes(Int i, Int n, ListBuf(Float) o) {
+    if (i >= n) { return o.finish(); }
+    Float s = fm_sin(((Float)i + 0.5) / (Float)n * pi() * 0.5);
+    return slopes(i + 1, n, o.push(fm_sin(pi() * 0.5 * s * s)));
+}
+Turn turn(Int m) {
+    Int h = m / 2;
+    return Turn { .m = m, .twist = circle(0, h, 0.25, pi() / (Float)m, ListBuf()), .after = circle(0, h, 0.0, pi() / (Float)m, ListBuf()), .wheel = circle(0, h / 2, 0.0, 2.0 * pi() / (Float)h, ListBuf()), .mixed = flips(0, h, width(h) - 1, ListBuf()), .slope = slopes(0, m, ListBuf()) };
+}
+
+// The cosine transform of the fourth kind of `m` values of x from `at` on, by
+// a Fourier transform of half as many pairs.
+List(Float) twisted(List(Float) x, Int at, Turn t, Int j, List(Float) z) {
+    if (j * 2 >= t.m) { return z; }
+    Float a = x[at + 2 * j];
+    Float b = x[at + t.m - 1 - 2 * j];
+    Float c = t.twist[2 * j];
+    Float s = t.twist[2 * j + 1];
+    Int k = 2 * (Int)t.mixed[j];
+    return twisted(x, at, t, j + 1, z.with(k, a * c - b * s).with(k + 1, a * s + b * c));
+}
+List(Float) wings(List(Float) z, List(Float) wheel, Int len, Int step, Int from, Int k, Int n) {
+    if (k >= len) { return wings(z, wheel, len, step, from + len * 2, 0, n); }
+    if (from >= n) { return z; }
+    Int i = 2 * (from + k);
+    Int j = i + 2 * len;
+    Float c = wheel[2 * k * step];
+    Float s = wheel[2 * k * step + 1];
+    Float xr = z[j];
+    Float xi = z[j + 1];
+    Float ar = z[i];
+    Float ai = z[i + 1];
+    Float br = xr * c - xi * s;
+    Float bi = xr * s + xi * c;
+    return wings(z.with(i, ar + br).with(i + 1, ai + bi).with(j, ar - br).with(j + 1, ai - bi), wheel, len, step, from, k + 1, n);
+}
+List(Float) fourier(List(Float) z, List(Float) wheel, Int len, Int n) { if (len >= n) { return z; } return fourier(wings(z, wheel, len, n / (2 * len), 0, 0, n), wheel, len * 2, n); }
+List(Float) untwisted(List(Float) z, Turn t, Int j, List(Float) y) {
+    if (j * 2 >= t.m) { return y; }
+    Float a = z[2 * j];
+    Float b = z[2 * j + 1];
+    Float c = t.after[2 * j];
+    Float s = t.after[2 * j + 1];
+    return untwisted(z, t, j + 1, y.with(2 * j, a * c - b * s).with(t.m - 1 - 2 * j, 0.0 - (a * s + b * c)));
+}
+List(Float) empty(Int n) { List(Float) none = []; return none.grow(n, 0.0); }
+List(Float) turned(List(Float) x, Int at, Turn t) { return untwisted(fourier(twisted(x, at, t, 0, empty(t.m)), t.wheel, 1, t.m / 2), t, 0, empty(t.m)); }
+
+// ─── A packet ──────────────────────────────────────────────────────────
+
+/// Heights at the floor's places; -1 is one that the line runs past. None:
+/// the channel is silent.
+type Line = { List(Int) ys; Int at; };
+
+type Read = { List(Int) v; Int at; };
+Read heights(Vorbis v, Floor f, List(UInt(8)) b, Int at, Int p, Int d, Int code, List(Int) o) {
+    if (p >= f.parts.len()) { return Read { .v = o, .at = at }; }
+    Int c = f.parts[p];
+    if (d < 0) {
+        if (f.class_subs[c] == 0) { return heights(v, f, b, at, p, 0, 0, o); }
+        Int m = pick(v.all_books[f.class_book[c]], b, at);
+        return heights(v, f, b, at + (m & 63), p, 0, m >> 6, o);
+    }
+    if (d >= f.class_dims[c]) { return heights(v, f, b, at, p + 1, -1, 0, o); }
+    Int k = f.sub_books[c * 8 + (code & ((1 << f.class_subs[c]) - 1))];
+    Int y = if (k < 0) { 0 } else { pick(v.all_books[k], b, at) };
+    return heights(v, f, b, at + (y & 63), p, d + 1, code >> f.class_subs[c], o.concat([y >> 6]));
+}
+Int between(Int x0, Int y0, Int x1, Int y1, Int x) {
+    Int off = abs(y1 - y0) * (x - x0) / (x1 - x0);
+    return if (y1 < y0) { y0 - off } else { y0 + off };
+}
+// The heights as they are, from how far each lies off the line so far. `on`
+// says which count.
+type Drawn = { List(Int) ys; List(Bool) on; };
+Drawn drawn(Floor f, List(Int) got, Int range, Int i, List(Int) ys, List(Bool) on) {
+    if (i >= got.len()) { return Drawn { .ys = ys, .on = on }; }
+    Int l = f.low[i];
+    Int h = f.high[i];
+    Int guess = between(f.xs[l], ys[l], f.xs[h], ys[h], f.xs[i]);
+    Int g = got[i];
+    if (g == 0) { return drawn(f, got, range, i + 1, ys.with(i, guess), on); }
+    Int above = range - guess;
+    Int room = 2 * min(above, guess);
+    Int y = if (g >= room) { if (above > guess) { g } else { range - 1 - g } } else { if ((g & 1) == 1) { guess - (g + 1) / 2 } else { guess + g / 2 } };
+    return drawn(f, got, range, i + 1, ys.with(i, max(0, min(range - 1, y))), on.with(i, true).with(l, true).with(h, true));
+}
+List(Int) kept(Drawn d, Int i, List(Int) o) { if (i >= d.ys.len()) { return o; } return kept(d, i + 1, o.concat([if (d.on[i]) { d.ys[i] } else { -1 }])); }
+List(Int) flat(Int n, Int v) { List(Int) none = []; return none.grow(n, v); }
+List(Bool) off(Int n) { List(Bool) none = []; return none.grow(n, false); }
+
+Line line(Vorbis v, Floor f, List(UInt(8)) b, Int at, Int stop) {
+    if (take(b, at, 1) == 0) { return Line { .ys = [], .at = at + 1 }; }
+    Int range = if (f.steep == 1) { 256 } else { if (f.steep == 2) { 128 } else { if (f.steep == 3) { 86 } else { 64 } } };
+    Int w = width(range - 1);
+    Read r = heights(v, f, b, at + 1 + 2 * w, 0, -1, 0, [min(take(b, at + 1, w), range - 1), min(take(b, at + 1 + w, w), range - 1)]);
+    if (r.at > stop) { return Line { .ys = [], .at = r.at }; }
+    Int n = r.v.len();
+    return Line { .ys = kept(drawn(f, r.v, range, 2, r.v, off(n).with(0, true).with(1, true)), 0, []), .at = r.at };
+}
+
+// x times the line from (x0, y0) to (x1, y1), for places below `n`.
+List(Float) under(List(Float) x, Int at, List(Float) tenth, Int n, Int i, Int x1, Int y, Int err, Int base, Int rest, Int wide, Int sign) {
+    if (i >= x1 || i >= n) { return x; }
+    Int e = err + rest;
+    Int over = if (e >= wide) { 1 } else { 0 };
+    return under(x.with(at + i, x[at + i] * tenth[y]), at, tenth, n, i + 1, x1, y + base + over * sign, e - over * wide, base, rest, wide, sign);
+}
+List(Float) lined(List(Float) x, Int at, Int n, Vorbis v, Floor f, List(Int) ys, Int k, Int lx, Int ly) {
+    if (k >= f.order.len()) { return under(x, at, v.tenth, n, lx, n, ly, 0, 0, 0, 1, 0); }
+    Int j = f.order[k];
+    if (ys[j] < 0) { return lined(x, at, n, v, f, ys, k + 1, lx, ly); }
+    Int hy = ys[j] * f.steep;
+    Int hx = f.xs[j];
+    if (k == 0) { return lined(x, at, n, v, f, ys, 1, hx, hy); }
+    Int dy = hy - ly;
+    Int wide = hx - lx;
+    Int base = dy / wide;
+    return lined(under(x, at, v.tenth, n, lx, hx, ly, 0, base, abs(dy) - abs(base) * wide, wide, if (dy < 0) { -1 } else { 1 }), at, n, v, f, ys, k + 1, hx, hy);
+}
+
+// The fine shape of a few channels, each `m` long, `at[i]` its first place.
+type Fine = { List(Float) x; Int at; };
+List(Float) add(List(Float) x, Int to, Int by, List(Float(32)) vs, Int from, Int i, Int n) {
+    if (i >= n) { return x; } return add(x.with(to, x[to] + (Float)vs[from + i]), to + by, by, vs, from, i + 1, n);
+}
+// The channels' values taken in turn, `p` the place in all of them.
+List(Float) turns(List(Float) x, List(Int) ats, Int ways, Int p, List(Float(32)) vs, Int from, Int i, Int n) {
+    if (i >= n) { return x; }
+    Int to = ats[p % ways] + p / ways;
+    return turns(x.with(to, x[to] + (Float)vs[from + i]), ats, ways, p + 1, vs, from, i + 1, n);
+}
+Fine piece(Book k, Int kind, List(Int) ats, Int ch, Int from, Int size, List(UInt(8)) b, Int at, Int stop, Int i, List(Float) x) {
+    if (i >= size) { return Fine { .x = x, .at = at }; }
+    Int e = pick(k, b, at);
+    Int next = at + (e & 63);
+    if (next > stop) { return Fine { .x = x, .at = next }; }
+    Int vs = (e >> 6) * k.dims;
+    List(Float) y = if (kind == 2) { turns(x, ats, ats.len(), from + i, k.values, vs, 0, k.dims) } else { if (kind == 1) { add(x, ats[ch] + from + i, 1, k.values, vs, 0, k.dims) } else { add(x, ats[ch] + from + i / k.dims, size / k.dims, k.values, vs, 0, k.dims) } };
+    return piece(k, kind, ats, ch, from, size, b, next, stop, i + k.dims, y);
+}
+List(Int) digits(List(Int) cls, Int at, Int code, Int base, Int i) { if (i < 0) { return cls; } return digits(if (at + i < cls.len()) { cls.with(at + i, code % base) } else { cls }, at, code / base, base, i - 1); }
+
+// `rows` channels of `parts` pieces, whose classes are in cls (row by row,
+// each with room for one more word of them).
+Fine fine(Vorbis v, Rest r, List(Int) ats, Int rows, Int parts, Int room, List(UInt(8)) b, Int at, Int stop, Int pass, Int p, Int c, Bool words, List(Int) cls, List(Float) x) {
+    if (pass >= 8 || at > stop) { return Fine { .x = x, .at = at }; }
+    if (p >= parts) { return fine(v, r, ats, rows, parts, room, b, at, stop, pass + 1, 0, 0, true, cls, x); }
+    Book cb = v.all_books[r.book];
+    if (words) {
+        // before the first pass over a word's pieces comes the word
+        if (pass != 0 || p % cb.dims != 0 || c >= rows) { return fine(v, r, ats, rows, parts, room, b, at, stop, pass, p, 0, false, cls, x); }
+        Int e = pick(cb, b, at);
+        return fine(v, r, ats, rows, parts, room, b, at + (e & 63), stop, pass, p, c + 1, true, digits(cls, c * room + p, e >> 6, r.classes, cb.dims - 1), x);
+    }
+    if (c >= rows) { return fine(v, r, ats, rows, parts, room, b, at, stop, pass, p + 1, 0, true, cls, x); }
+    Int k = r.pass_books[cls[c * room + p] * 8 + pass];
+    if (k < 0) { return fine(v, r, ats, rows, parts, room, b, at, stop, pass, p, c + 1, false, cls, x); }
+    Fine f = piece(v.all_books[k], r.kind, ats, c, r.from + p * r.size, r.size, b, at, stop, 0, x);
+    return fine(v, r, ats, rows, parts, room, b, f.at, stop, pass, p, c + 1, false, cls, f.x);
+}
+Fine rest(Vorbis v, Rest r, List(Int) ats, Int m, List(UInt(8)) b, Int at, Int stop, List(Float) x) {
+    Int long = if (r.kind == 2) { m * ats.len() } else { m };
+    Int parts = max(0, min(r.to, long) - min(r.from, long)) / r.size;
+    if (ats.len() == 0 || parts == 0) { return Fine { .x = x, .at = at }; }
+    Int rows = if (r.kind == 2) { 1 } else { ats.len() };
+    Int room = parts + v.all_books[r.book].dims;
+    return fine(v, r, ats, rows, parts, room, b, at, stop, 0, 0, 0, true, flat(rows * room, 0), x);
+}
+
+List(Float) paired(List(Float) x, Int l, Int s, Int i, Int m) {
+    if (i >= m) { return x; }
+    Float a = x[l + i];
+    Float c = x[s + i];
+    Float side = if (a > 0.0) { if (c > 0.0) { a - c } else { a + c } } else { if (c > 0.0) { a + c } else { a - c } };
+    return paired(if (c > 0.0) { x.with(s + i, side) } else { x.with(l + i, side).with(s + i, a) }, l, s, i + 1, m);
+}
+
+/// What one packet leaves for the next: each channel's last turned block.
+pub type Tail = { List(List(Float)) blocks; Int m; };
+pub Tail vorbis_start() { return Tail { .blocks = [], .m = 0 }; }
+
+type Lines = { List(List(Int)) y; Int at; };
+Lines lines(Vorbis v, Mapping q, List(UInt(8)) b, Int at, Int stop, List(List(Int)) o) {
+    if (o.len() >= v.ways) { return Lines { .y = o, .at = at }; }
+    Line l = line(v, v.all_floors[q.sub_floor[q.sub_of[o.len()]]], b, at, stop);
+    return lines(v, q, b, l.at, stop, o.concat([l.ys]));
+}
+List(Bool) heard(List(List(Int)) y, Int i, List(Bool) o) { if (i >= y.len()) { return o; } return heard(y, i + 1, o.concat([y[i].len() > 0])); }
+List(Bool) both(Mapping q, Int i, List(Bool) on) {
+    if (i >= q.loud.len()) { return on; }
+    Bool any = on[q.loud[i]] || on[q.side[i]];
+    return both(q, i + 1, if (any) { on.with(q.loud[i], true).with(q.side[i], true) } else { on });
+}
+// Which channels a residue holds: all of the submap's that are heard, or, taken
+// in turn, all of them as soon as one is.
+List(Int) held(Mapping q, List(Bool) on, Int sub, Int m, Bool every_one, Int i, List(Int) o) {
+    if (i >= on.len()) { return o; }
+    return held(q, on, sub, m, every_one, i + 1, if (q.sub_of[i] == sub && (on[i] || every_one)) { o.concat([i * m]) } else { o });
+}
+Fine all_rests(Vorbis v, Mapping q, List(Bool) on, Int m, List(UInt(8)) b, Int at, Int stop, Int sub, List(Float) x) {
+    if (sub >= q.sub_rest.len()) { return Fine { .x = x, .at = at }; }
+    Rest r = v.all_rests[q.sub_rest[sub]];
+    Bool any = held(q, on, sub, m, false, 0, []).len() > 0;
+    Fine f = rest(v, r, held(q, on, sub, m, any && r.kind == 2, 0, []), m, b, at, stop, x);
+    return all_rests(v, q, on, m, b, f.at, stop, sub + 1, f.x);
+}
+List(Float) all_pairs(Mapping q, Int m, Int i, List(Float) x) { if (i < 0) { return x; } return all_pairs(q, m, i - 1, paired(x, q.loud[i] * m, q.side[i] * m, 0, m)); }
+List(List(Float)) blocks(Vorbis v, Mapping q, Turn t, List(List(Int)) y, Int c, List(Float) x, List(List(Float)) o) {
+    if (c >= v.ways) { return o; }
+    if (y[c].len() == 0) { return blocks(v, q, t, y, c + 1, x, o.concat([empty(t.m)])); }
+    List(Float) l = lined(x, c * t.m, t.m, v, v.all_floors[q.sub_floor[q.sub_of[c]]], y[c], 0, 0, 0);
+    List(Float) done = turned(l, c * t.m, t);
+    return blocks(v, q, t, y, c + 1, l, o.concat([done]));
+}
+
+// Sample i of what lies between the middles of two blocks. A block's second
+// half is -y[m/2-1-r], then -y[r-m/2]; its first y[m/2+r], then -y[3m/2-1-r].
+Float later(List(Float) y, Int m, Int r) { return if (r < m / 2) { 0.0 - y[m / 2 - 1 - r] } else { 0.0 - y[r - m / 2] }; }
+Float sooner(List(Float) y, Int m, Int r) { return if (r < m / 2) { y[m / 2 + r] } else { 0.0 - y[3 * m / 2 - 1 - r] }; }
+List(Float(32)) joined(List(List(Float)) a, Int am, List(List(Float)) z, Int zm, List(Float) slope, Int s, Int i, Int c, Int ways, ListBuf(Float(32)) o) {
+    if (c >= ways) { return joined(a, am, z, zm, slope, s, i + 1, 0, ways, o); }
+    if (i >= (am + zm) / 2) { return o.finish(); }
+    // the slope is `s` long; before it only a sounds, after it only z
+    Int k = i - (am - s) / 2;
+    Int j = k + (zm - s) / 2;
+    Float v = if (k < 0) { later(a[c], am, i) } else { if (k >= s) { sooner(z[c], zm, j) } else { later(a[c], am, i) * slope[s - 1 - k] + sooner(z[c], zm, j) * slope[k] } };
+    return joined(a, am, z, zm, slope, s, i, c + 1, ways, o.push((Float(32))v));
+}
+
+/// A packet's samples, channel after channel, -1 to 1 where all is well. The
+/// first packet has none. A packet that is no sound changes nothing.
+pub type Sound = { Tail tail; List(Float(32)) pcm; };
+pub Sound vorbis_packet(Vorbis v, Tail before, List(UInt(8)) b, Int from, Int to) {
+    Int stop = to * 8;
+    Int at = from * 8;
+    Int w = width(v.mode_map.len() - 1);
+    Int mode = take(b, at + 1, w);
+    if (from >= to || take(b, at, 1) != 0 || mode >= v.mode_map.len()) { return Sound { .tail = before, .pcm = [] }; }
+    Turn t = if (v.mode_long[mode]) { v.long } else { v.short };
+    Mapping q = v.all_maps[v.mode_map[mode]];
+    Lines l = lines(v, q, b, at + 1 + w + (if (v.mode_long[mode]) { 2 } else { 0 }), stop, []);
+    List(Bool) on = both(q, 0, heard(l.y, 0, []));
+    Fine f = all_rests(v, q, on, t.m, b, l.at, stop, 0, empty(t.m * v.ways));
+    List(List(Float)) now = blocks(v, q, t, l.y, 0, all_pairs(q, t.m, q.loud.len() - 1, f.x), []);
+    List(Float(32)) pcm = if (before.m == 0) { [] } else { joined(before.blocks, before.m, now, t.m, if (min(before.m, t.m) == v.short.m) { v.short.slope } else { v.long.slope }, min(before.m, t.m), 0, 0, v.ways, ListBuf()) };
+    return Sound { .tail = Tail { .blocks = now, .m = t.m }, .pcm = pcm };
+}
+
+// ─── Opening ───────────────────────────────────────────────────────────
+
+Bool begins(List(UInt(8)) b, Int at, Int to, Int kind) {
+    return at + 7 <= to && (Int)b[at] == kind && (Int)b[at + 1] == 118 && (Int)b[at + 2] == 111 && (Int)b[at + 3] == 114 && (Int)b[at + 4] == 98 && (Int)b[at + 5] == 105 && (Int)b[at + 6] == 115;
+}
+List(Float) tenths(Int i, Float v, Float by, ListBuf(Float) o) { if (i >= 256) { return o.finish(); } return tenths(i + 1, v * by, by, o.push(v)); }
+
+/// The settings in a sound's first and third packet, or why there are none.
+pub Result(Vorbis, Str) vorbis_open(List(UInt(8)) head, List(UInt(8)) b) {
+    if (head.len() < 30 || !begins(head, 0, head.len(), 1) || !begins(b, 0, b.len(), 5)) { return Err("it is no Vorbis"); }
+    Int ways = (Int)head[11];
+    Int rate = take(head, 96, 32);
+    Int w0 = (Int)head[28] & 15;
+    Int w1 = (Int)head[28] >> 4;
+    if (take(head, 56, 32) != 0 || ways < 1 || ways > 8 || rate < 8000 || rate > 192000 || w0 < 6 || w1 > 13 || w0 > w1) { return Err("its first packet is wrong"); }
+    Books bs = books(b, 64, (Int)b[7] + 1, 4194304, []);
+    if (bs.why != "") { return Err(bs.why); }
+    Int times = take(b, bs.at, 6) + 1;
+    Int a = bs.at + 6 + times * 16;
+    Floors fs = floors(b, a + 6, take(b, a, 6) + 1, bs.k.len(), []);
+    if (fs.why != "") { return Err(fs.why); }
+    Rests rs = rests(b, fs.at + 6, take(b, fs.at, 6) + 1, bs.k, []);
+    if (rs.why != "") { return Err(rs.why); }
+    Maps ms = maps(b, rs.at + 6, take(b, rs.at, 6) + 1, ways, fs.f.len(), rs.r.len(), []);
+    if (ms.why != "") { return Err(ms.why); }
+    Int n = take(b, ms.at, 6) + 1;
+    List(Int) kinds = every(b, ms.at + 7, 41, 32, n, ListBuf());
+    List(Int) map_of = every(b, ms.at + 39, 41, 8, n, ListBuf());
+    Int end = ms.at + 6 + n * 41;
+    if (end >= b.len() * 8 || take(b, end, 1) != 1 || most(kinds, 0, 0) != 0 || most(map_of, 0, 0) >= ms.m.len()) { return Err("its modes are wrong"); }
+    Float by = fm_pow(10.0, 7.0 / 256.0);
+    return Ok(Vorbis { .ways = ways, .rate = rate, .all_books = bs.k, .all_floors = fs.f, .all_rests = rs.r, .all_maps = ms.m, .mode_long = set(every(b, ms.at + 6, 41, 1, n, ListBuf()), 0, []), .mode_map = map_of,
+        .tenth = tenths(0, by / 10000000.0, by, ListBuf()), .short = turn(1 << (w0 - 1)), .long = turn(1 << (w1 - 1)) });
+}
+
+Float slow(List(Float) x, Int m, Int k, Float s) { if (k >= x.len()) { return s; } return slow(x, m, k + 1, s + x[k] * fm_cos(pi() / (Float)x.len() * ((Float)m + 0.5) * ((Float)k + 0.5))); }
+Float worst(List(Float) x, List(Float) y, Int i, Float w) { if (i >= x.len()) { return w; } return worst(x, y, i + 1, max(w, abs(y[i] - slow(x, i, 0, 0.0)))); }
+test "the quick transform is the slow one" {
+    List(Float) x = [0.3, -1.0, 2.0, 0.5, 0.25, -0.75, 1.5, 0.0, 1.0, 0.0, 0.0, -2.0, 0.125, 3.0, -1.25, 0.75];
+    expect(worst(x, turned(x, 0, turn(16)), 0, 0.0) < 0.000000001).toEqual(true);
+}

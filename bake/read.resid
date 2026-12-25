@@ -1,0 +1,22 @@
+// read FILE...: what each of these packs is, or why it is none.
+import "../engine/looks.resid";
+import "../engine/media.resid";
+Str or_(Str was, Str now) { return if (str_starts_with(was, "good")) { was } else { if (str_starts_with(now, "good")) { now } else { was + "; " + now } }; }
+Str told(List(UInt(8)) b) {
+    Str m = match look_read(b) { Ok(_) => "good model", Err(e) => "model: " + e };
+    Str t = or_(m, match texture_read(b) { Ok(_) => "good texture", Err(e) => "texture: " + e });
+    Str s = or_(t, match voice_read(b) { Ok(_) => "good sound", Err(e) => "sound: " + e });
+    Str f = or_(s, match letters_read(b) { Ok(_) => "good font", Err(e) => "font: " + e });
+    Str o = or_(f, match drawing_read(b) { Ok(_) => "good icon", Err(e) => "icon: " + e });
+    Str c = or_(o, match works_read(b) { Ok(_) => "good credits", Err(e) => "credits: " + e });
+    return if (str_starts_with(c, "good")) { c } else { str_slice(c, 0, 400) };
+}
+@requires(args, filesystem(readonly), terminal)
+Int each(Int i) {
+    Str f = args.get(i);
+    if (f == "") { return 0; }
+    println(f + "\t" + told(filesystem.read_bytes_u8(f)));
+    return each(i + 1);
+}
+@requires(args, filesystem(readonly), terminal)
+Int main() { return each(1); }

@@ -1,0 +1,17 @@
+[package]
+name = "phenom"
+version = "0.1.0"
+root = "bake/bake.resid"
+
+[capabilities]
+grant = ["args", "filesystem", "terminal"]
+
+# Only the baker needs these: TOML for scenes and credits. Check the two out
+# beside this repository.
+[dependencies.resid-toml]
+path = "../resid-toml"
+version = "0.1.0"
+
+[dependencies.resid-serial]
+path = "../resid-serial"
+version = "0.1.0"
