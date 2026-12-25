@@ -338,7 +338,9 @@ file, so none of these decoders ship in it.
   gives the same bytes on any machine, so results are cached by the hash of the
   input and the baker's version, and only changed files are baked again.
 - **Meshes** become clusters of up to 124 triangles, with coarser versions of
-  groups of clusters, so detail changes smoothly without hand-made levels.
+  groups of clusters, so detail changes smoothly without hand-made levels. A
+  group's rim does not move when it is thinned, so whatever mix of levels is
+  drawn has no cracks. No level adds corners, so joints and shapes move them all.
 - **Textures** become BC7 and BC5 for PCs and ASTC for Android. The encoders are
   a large piece of work and slow in any language; a fast mode is for daily use
   and a slow one for release. All take 16 bytes for 4 x 4 points. In a normal
@@ -683,6 +685,24 @@ Still open, with this document's proposal:
 
 ## 25. Measured
 
+**Clusters, 2026-12-25.** All 233 of Veilmark's models, 4.88 million triangles,
+became 124,902 clusters in 237 s of one thread on the same machine, still busy;
+the longest, a cliff of 194,080 triangles, took about 11 s.
+
+- From 12 points of view each, what is drawn has no crack in any of them, in 12
+  made surfaces that are hard (sheets on each other, 3,000 triangles on one
+  edge, no corner shared), and the finest level is the file's, triangle for
+  triangle.
+- The coarsest levels together have 109,906 triangles. Where a model stays finer,
+  it is made of many small pieces.
+- How far a level is off, measured by 400,000 points on each side, is about what
+  the clusters say of themselves, in the three models measured. A helmet of
+  36,238 triangles is as near with 11,342 and 5,503 as meshoptimizer gets
+  with as many; at 2,347 its mean distance is 1.3 times, and at 684 2.2 times
+  meshoptimizer's, which works on the whole surface at once and here kept only
+  places.
+- The same bytes on x86 and on ARM under emulation.
+
 **Packed textures, 2026-12-25.** One thread of the same cloud machine, with
 Resid's test suites on the other three. Decibels are how near the packed picture
 is to the source, unpacked by texture2ddecoder; more is nearer, and past about
@@ -733,8 +753,8 @@ Ogg Vorbis, TrueType and SVG icons, on the same cloud machine:
 - The SVG reader found a fault in the Resid compiler: a record rebuilt in place
   from its own fields could keep an old value. It needs a Resid with that fixed.
 - Sheen and any extension a file does not require are passed over.
-- **Not built yet:** the region with no grants around each file (§12), clusters,
-  data tables, scenes and packs.
+- **Not built yet:** the region with no grants around each file (§12), data
+  tables, scenes and packs.
 
 **The ground step, 2026-12-24.** `games/ride`: a rider gallops at up to 14 m/s
 from one end to the other of a made-up land 8 km long and 2 km wide, 48,000 ticks

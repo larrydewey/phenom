@@ -1,0 +1,478 @@
+// Fewer triangles in place of many, for a small piece of a surface: one corner
+// at a time is moved onto a neighbour, the one that changes the surface least
+// first. How much it changes it is kept as sums over the triangles that were
+// there (Garland and Heckbert's quadrics), for its place, and by Hoppe's way for
+// where its normals and its picture lie.
+
+import "../engine/save.resid";
+
+/// A ball that holds something.
+pub type Ball = { Float x; Float y; Float z; Float r; };
+/// A surface's corners: places, normals and picture places (each may be
+/// empty but the first), and the spot each corner lies at: corners at one
+/// place are one spot.
+pub type Skinned = { List(Float(32)) at; List(Float(32)) out; List(Float(32)) uv; List(Int(32)) spot; };
+/// What is left of a piece, and how far it may lie from it.
+pub type Thin = { List(Int(32)) tris; Float off; };
+
+// ─── Balls ─────────────────────────────────────────────────────────────
+
+type Six = { Float x0; Float y0; Float z0; Float x1; Float y1; Float z1; };
+Six span(List(Float(32)) at, List(Int(32)) t, Int i, Float x0, Float y0, Float z0, Float x1, Float y1, Float z1) {
+    if (i >= t.len()) { return Six { .x0 = x0, .y0 = y0, .z0 = z0, .x1 = x1, .y1 = y1, .z1 = z1 }; }
+    Int c = (Int)t[i] * 3;
+    Float x = (Float)at[c];
+    Float y = (Float)at[c + 1];
+    Float z = (Float)at[c + 2];
+    return span(at, t, i + 1, min(x0, x), min(y0, y), min(z0, z), max(x1, x), max(y1, y), max(z1, z));
+}
+Float farthest(List(Float(32)) at, List(Int(32)) t, Int i, Float x, Float y, Float z, Float o) {
+    if (i >= t.len()) { return o; }
+    Int c = (Int)t[i] * 3;
+    Float a = (Float)at[c] - x;
+    Float b = (Float)at[c + 1] - y;
+    Float d = (Float)at[c + 2] - z;
+    return farthest(at, t, i + 1, x, y, z, max(o, a * a + b * b + d * d));
+}
+// What 32-bit floats lose of a ball's middle.
+Float slack(Float x, Float y, Float z) { return (abs(x) + abs(y) + abs(z)) * 0.0000002; }
+/// A ball around these corners, about the middle of their box.
+pub Ball ball_of(List(Float(32)) at, List(Int(32)) t) {
+    Float big = 1000000000000000000.0 * 1000000000000000000.0 * 1000000000000000000.0;
+    Six s = span(at, t, 0, big, big, big, 0.0 - big, 0.0 - big, 0.0 - big);
+    Float x = (s.x0 + s.x1) / 2.0;
+    Float y = (s.y0 + s.y1) / 2.0;
+    Float z = (s.z0 + s.z1) / 2.0;
+    return Ball { .x = x, .y = y, .z = z, .r = sqrt(farthest(at, t, 0, x, y, z, 0.0)) * 1.000001 + slack(x, y, z) };
+}
+/// A ball around two.
+pub Ball ball_with(Ball a, Ball b) {
+    Float x = b.x - a.x;
+    Float y = b.y - a.y;
+    Float z = b.z - a.z;
+    Float d = sqrt(x * x + y * y + z * z);
+    if (d + b.r <= a.r) { return a; }
+    if (d + a.r <= b.r) { return b; }
+    Float r = (d + a.r + b.r) / 2.0;
+    Float k = (r - a.r) / d;
+    return Ball { .x = a.x + x * k, .y = a.y + y * k, .z = a.z + z * k, .r = r * 1.000001 + slack(a.x + x * k, a.y + y * k, a.z + z * k) };
+}
+
+// ─── Spots ─────────────────────────────────────────────────────────────
+
+/// The spot of every corner, and how many there are.
+pub type Spots = { List(Int(32)) of; Int many; };
+Int place_bits(Float(32) v) { return if (v == 0.0) { 0 } else { float_bits(v) }; }
+// Two numbers of 32 bits as one, and a number from 0 for each new one.
+Spots spotted(List(Float(32)) at, Map(Int, Int) xy, Map(Int, Int) xyz, Int i, Int many, ListBuf(Int(32)) o) {
+    if (i >= at.len()) { return Spots { .of = o.finish(), .many = many }; }
+    Int a = (place_bits(at[i]) - 2147483648) * 4294967296 + place_bits(at[i + 1]);
+    Int n = xy.get(a) else { -1 };
+    Int p = if (n < 0) { xy.len() } else { n };
+    Int b = p * 4294967296 + place_bits(at[i + 2]);
+    Int s = xyz.get(b) else { -1 };
+    Map(Int, Int) xy1 = if (n < 0) { xy.insert(a, p) } else { xy };
+    if (s >= 0) { return spotted(at, xy1, xyz, i + 3, many, o.push((Int(32))s)); }
+    return spotted(at, xy1, xyz.insert(b, many), i + 3, many + 1, o.push((Int(32))many));
+}
+List(Int(32)) filled(Int n, Int v, ListBuf(Int(32)) o) { if (n <= 0) { return o.finish(); } return filled(n - 1, v, o.push((Int(32))v)); }
+pub Spots spots_of(List(Float(32)) at) {
+    Map(Int, Int) none = {};
+    return spotted(at, none, none, 0, 0, ListBuf());
+}
+
+// ─── A piece ───────────────────────────────────────────────────────────
+
+// Inside a piece corners and spots have numbers of their own, from 0: `corner`
+// the surface's corner, `spot` which of the piece's spots, `v` 8 numbers a
+// corner (place, normal, picture place, the last five as lengths), `held` 1
+// for spots that must stay.
+type Piece = { List(Int(32)) corner; List(Int(32)) spot; List(Float) v; List(Int(32)) held; Int spots; };
+
+List(Int) ids(List(Int(32)) t, List(Int(32)) spot, Int i, ListBuf(Int) o) {
+    if (i >= t.len()) { return o.finish(); }
+    return ids(t, spot, i + 1, o.push((Int)spot[(Int)t[i]] * 268435456 + (Int)t[i]));
+}
+List(Int) alone(List(Int) s, Int i, ListBuf(Int) o) { if (i >= s.len()) { return o.finish(); } return alone(s, i + 1, if (i == 0 || s[i] != s[i - 1]) { o.push(s[i]) } else { o }); }
+Int found(List(Int) u, Int v, Int lo, Int hi) {
+    if (lo >= hi) { return lo; }
+    Int m = (lo + hi) / 2;
+    return if (u[m] < v) { found(u, v, m + 1, hi) } else { found(u, v, lo, m) };
+}
+List(Int(32)) renamed(List(Int) i, List(Int) u, Int k, ListBuf(Int(32)) o) { if (k >= i.len()) { return o.finish(); } return renamed(i, u, k + 1, o.push((Int(32))found(u, i[k], 0, u.len()))); }
+Bool next_spot(List(Int) u, Int i) { return i == 0 || u[i] / 268435456 != u[i - 1] / 268435456; }
+List(Int(32)) spot_ids(List(Int) u, Int i, Int s, ListBuf(Int(32)) o) {
+    if (i >= u.len()) { return o.finish(); }
+    Int n = if (next_spot(u, i)) { s + 1 } else { s };
+    return spot_ids(u, i + 1, n, o.push((Int(32))n));
+}
+List(Int(32)) kept_spots(List(Int) u, List(Int(32)) owner, Int i, ListBuf(Int(32)) o) {
+    if (i >= u.len()) { return o.finish(); }
+    return kept_spots(u, owner, i + 1, if (next_spot(u, i)) { o.push((Int(32))(if ((Int)owner[u[i] / 268435456] == -2) { 1 } else { 0 })) } else { o });
+}
+List(Int(32)) corner_ids(List(Int) u, Int i, ListBuf(Int(32)) o) { if (i >= u.len()) { return o.finish(); } return corner_ids(u, i + 1, o.push((Int(32))(u[i] % 268435456))); }
+Float part(List(Float(32)) v, Int i, Float k) { return if (i < v.len()) { (Float)v[i] * k } else { 0.0 }; }
+List(Float) values(Skinned s, List(Int) u, Int i, Float kn, Float ku, ListBuf(Float) o) {
+    if (i >= u.len()) { return o.finish(); }
+    Int c = u[i] % 268435456;
+    return values(s, u, i + 1, kn, ku, o.push((Float)s.at[c * 3]).push((Float)s.at[c * 3 + 1]).push((Float)s.at[c * 3 + 2]).push(part(s.out, c * 3, kn)).push(part(s.out, c * 3 + 1, kn)).push(part(s.out, c * 3 + 2, kn)).push(part(s.uv, c * 2, ku)).push(part(s.uv, c * 2 + 1, ku)));
+}
+
+// ─── Sums ──────────────────────────────────────────────────────────────
+
+// For a corner, 31 sums over its triangles, weighed by their area: the square
+// form (xx xy xz yy yz zz, x y z, 1), for each of five values how it grows in
+// space (x y z 1), and the area.
+Int sums() { return 31; }
+type V3 = { Float x; Float y; Float z; };
+V3 cross(Float ax, Float ay, Float az, Float bx, Float by, Float bz) { return V3 { .x = ay * bz - az * by, .y = az * bx - ax * bz, .z = ax * by - ay * bx }; }
+List(Float) add(List(Float) q, Int at, Int i, Float v) { Float o = q[at + i]; return q.with(at + i, o + v); }
+// The square of (x, y, z, d) . (place, 1), `w` times.
+List(Float) add_plane(List(Float) q, Int c, Float x, Float y, Float z, Float d, Float w) {
+    Int at = c * 31;
+    return add(add(add(add(add(add(add(add(add(add(q, at, 0, w * x * x), at, 1, w * x * y), at, 2, w * x * z), at, 3, w * y * y), at, 4, w * y * z), at, 5, w * z * z), at, 6, w * x * d), at, 7, w * y * d), at, 8, w * z * d), at, 9, w * d * d);
+}
+// Value `k` of a triangle's corners as a plane over space: how it grows, and
+// what it is at 0.
+type Slope = { Float x; Float y; Float z; Float d; };
+Slope slope(List(Float) v, Int a, Int b, Int c, Int k, V3 p, V3 q, Float inv) {
+    Float s = v[b * 8 + 3 + k] - v[a * 8 + 3 + k];
+    Float t = v[c * 8 + 3 + k] - v[a * 8 + 3 + k];
+    Float x = (p.x * s + q.x * t) * inv;
+    Float y = (p.y * s + q.y * t) * inv;
+    Float z = (p.z * s + q.z * t) * inv;
+    return Slope { .x = x, .y = y, .z = z, .d = v[a * 8 + 3 + k] - x * v[a * 8] - y * v[a * 8 + 1] - z * v[a * 8 + 2] };
+}
+List(Float) add_slope(List(Float) q, Int c, Int k, Slope s, Float w) {
+    Int at = c * 31;
+    Int g = 10 + k * 4;
+    return add(add(add(add(add_plane(q, c, s.x, s.y, s.z, s.d, w), at, g, w * s.x), at, g + 1, w * s.y), at, g + 2, w * s.z), at, g + 3, w * s.d);
+}
+List(Float) add_slopes(List(Float) q, List(Float) v, Int a, Int b, Int c, Int k, V3 p, V3 r, Float inv, Float w) {
+    if (k >= 5) { return add(add(add(q, a * 31, 30, w), b * 31, 30, w), c * 31, 30, w); }
+    Slope s = slope(v, a, b, c, k, p, r, inv);
+    return add_slopes(add_slope(add_slope(add_slope(q, a, k, s, w), b, k, s, w), c, k, s, w), v, a, b, c, k + 1, p, r, inv, w);
+}
+List(Float) summed(List(Float) v, List(Int(32)) t, Int i, List(Float) q) {
+    if (i >= t.len()) { return q; }
+    Int a = (Int)t[i];
+    Int b = (Int)t[i + 1];
+    Int c = (Int)t[i + 2];
+    Float ex = v[b * 8] - v[a * 8];
+    Float ey = v[b * 8 + 1] - v[a * 8 + 1];
+    Float ez = v[b * 8 + 2] - v[a * 8 + 2];
+    Float fx = v[c * 8] - v[a * 8];
+    Float fy = v[c * 8 + 1] - v[a * 8 + 1];
+    Float fz = v[c * 8 + 2] - v[a * 8 + 2];
+    V3 n = cross(ex, ey, ez, fx, fy, fz);
+    Float l2 = n.x * n.x + n.y * n.y + n.z * n.z;
+    if (l2 <= 0.0) { return summed(v, t, i + 3, q); }
+    Float l = sqrt(l2);
+    Float x = n.x / l;
+    Float y = n.y / l;
+    Float z = n.z / l;
+    Float d = 0.0 - x * v[a * 8] - y * v[a * 8 + 1] - z * v[a * 8 + 2];
+    Float w = l / 2.0;
+    // along f x n a value grows by the second corner's step, along n x e by the third's
+    return summed(v, t, i + 3, add_slopes(add_plane(add_plane(add_plane(q, a, x, y, z, d, w), b, x, y, z, d, w), c, x, y, z, d, w), v, a, b, c, 0, cross(fx, fy, fz, n.x, n.y, n.z), cross(n.x, n.y, n.z, ex, ey, ez), 1.0 / l2, w));
+}
+
+// How far off the surface around corner `c` gets, squared and times its area,
+// when `c` moves to corner `d`.
+Float moved(List(Float) q, List(Float) v, Int c, Int d) {
+    Int a = c * 31;
+    Float x = v[d * 8];
+    Float y = v[d * 8 + 1];
+    Float z = v[d * 8 + 2];
+    Float s = x * (q[a] * x + 2.0 * (q[a + 1] * y + q[a + 2] * z + q[a + 6])) + y * (q[a + 3] * y + 2.0 * (q[a + 4] * z + q[a + 7])) + z * (q[a + 5] * z + 2.0 * q[a + 8]) + q[a + 9];
+    return valued(q, v, a + 10, d * 8 + 3, 0, x, y, z, q[a + 30], s);
+}
+Float valued(List(Float) q, List(Float) v, Int g, Int at, Int k, Float x, Float y, Float z, Float w, Float s) {
+    if (k >= 5) { return s; }
+    Float u = v[at + k];
+    return valued(q, v, g + 4, at, k + 1, x, y, z, w, s + u * (w * u - 2.0 * (q[g] * x + q[g + 1] * y + q[g + 2] * z + q[g + 3])));
+}
+List(Float) join(List(Float) q, Int c, Int d, Int i) {
+    if (i >= 31) { return q; }
+    Float a = q[c * 31 + i];
+    Float b = q[d * 31 + i];
+    return join(q.with(d * 31 + i, a + b), c, d, i + 1);
+}
+
+// ─── Moves ─────────────────────────────────────────────────────────────
+
+// The triangles at each spot: `at[s]` to `at[s + 1]` in `t`.
+type Fans = { List(Int(32)) at; List(Int(32)) t; };
+List(Int(32)) counts(List(Int(32)) t, List(Int(32)) spot, Int i, List(Int(32)) o) {
+    if (i >= t.len()) { return o; }
+    Int s = (Int)spot[(Int)t[i]];
+    Int(32) c = o[s];
+    return counts(t, spot, i + 1, o.with(s, c + 1));
+}
+List(Int(32)) starts(List(Int(32)) n, Int i, Int s, ListBuf(Int(32)) o) { if (i >= n.len()) { return o.finish(); } return starts(n, i + 1, s + (Int)n[i], o.push((Int(32))s)); }
+List(Int(32)) dealt(List(Int(32)) t, List(Int(32)) spot, Int i, List(Int(32)) next, List(Int(32)) o) {
+    if (i >= t.len()) { return o; }
+    Int s = (Int)spot[(Int)t[i]];
+    Int(32) k = next[s];
+    return dealt(t, spot, i + 1, next.with(s, k + 1), o.with((Int)k, (Int(32))(i / 3 * 3)));
+}
+Fans fans(List(Int(32)) t, List(Int(32)) spot, Int spots) {
+    List(Int(32)) at = starts(counts(t, spot, 0, filled(spots + 1, 0, ListBuf())), 0, 0, ListBuf());
+    return Fans { .at = at, .t = dealt(t, spot, 0, at, filled(t.len(), 0, ListBuf())) };
+}
+
+// Which corner of triangle `k` lies at spot `s`: 0 to 2, or -1.
+Int corner_at(List(Int(32)) t, List(Int(32)) spot, Int k, Int s) { return if ((Int)spot[(Int)t[k]] == s) { 0 } else { if ((Int)spot[(Int)t[k + 1]] == s) { 1 } else { if ((Int)spot[(Int)t[k + 2]] == s) { 2 } else { -1 } } }; }
+// How many triangles at `p` have `q` too: 1 is a rim, 2 the usual.
+Int beside(Fans f, List(Int(32)) t, List(Int(32)) spot, Int i, Int to, Int q, Int n) {
+    if (i >= to) { return n; }
+    return beside(f, t, spot, i + 1, to, q, if (corner_at(t, spot, (Int)f.t[i], q) >= 0) { n + 1 } else { n });
+}
+// How many edges a spot has that 1, 2 to 6, or 7 and more triangles share: a
+// byte for each, met once for every triangle.
+Int kinds(Fans f, List(Int(32)) t, List(Int(32)) spot, Int p, Int i, Int to, Int o) {
+    if (i >= to) { return o; }
+    Int k = (Int)f.t[i];
+    Int c = corner_at(t, spot, k, p);
+    Int from = (Int)f.at[p];
+    Int a = beside(f, t, spot, from, to, (Int)spot[(Int)t[k + (c + 1) % 3]], 0);
+    Int b = beside(f, t, spot, from, to, (Int)spot[(Int)t[k + (c + 2) % 3]], 0);
+    return kinds(f, t, spot, p, i + 1, to, o + (1 << (min(a, 7) * 8 - 8)) + (1 << (min(b, 7) * 8 - 8)));
+}
+Int edges_of(Int k, Int n) { return (((k >> (n * 8 - 8)) & 255) + n - 1) / n; }
+// The first kind from `n` on, by twos, with up to `most` edges; 8: none.
+Int kind_from(Int k, Int n, Int most) { if (n > 7) { return 8; } return if (edges_of(k, n) > 0 && edges_of(k, n) <= most) { n } else { kind_from(k, n + 2, most) }; }
+Int mask_of(Int k, Int n, Int most) { if (n > 7) { return 0; } return mask_of(k, n + 2, most) | (if (edges_of(k, n) > 0 && edges_of(k, n) <= most) { 1 << n } else { 0 }); }
+Int count_of(Int k, Int n, Int by, Int o) { if (n > 7) { return o; } return count_of(k, n + by, by, if (edges_of(k, n) > 0) { o + 1 } else { o }); }
+// The line a spot lies on and must keep to: a rim, or where sheets meet or lie
+// on each other, as a bit for each kind of edge it may go along. 0: on no line,
+// and free; -1: where lines meet, and it stays. Edges of odd kinds are where a
+// surface ends, and the image of an end is an end only if spots keep to them.
+Int line_of(Int k) {
+    Int all = count_of(k, 1, 1, 0);
+    if (all == 1 && edges_of(k, 1) == 0) { return 0; }
+    Int odd = edges_of(k, 1) + edges_of(k, 3) + edges_of(k, 5) + edges_of(k, 7);
+    if (odd > 2) { return if (edges_of(k, 1) > 0) { 2 } else { -1 }; }
+    if (odd > 0) { return mask_of(k, 1, 2); }
+    Int s = kind_from(k, 2, 2);
+    if (s > 7) { return -1; }
+    if (all == 2) { return 1 << s; }
+    return if (all == 3 && edges_of(k, s) == 1 && kind_from(k, s + 2, 1) < 8) { 1 << s | 1 << kind_from(k, s + 2, 1) } else { -1 };
+}
+Bool on_line(Int line, Int n) { return line > 0 && ((line >> min(n, 7)) & 1) == 1; }
+List(Int(32)) lines(Fans f, List(Int(32)) t, List(Int(32)) spot, Int s, Int n, ListBuf(Int(32)) o) {
+    if (s >= n) { return o.finish(); }
+    Bool many = (Int)f.at[s + 1] - (Int)f.at[s] > crowd();
+    return lines(f, t, spot, s + 1, n, o.push((Int(32))(if (many) { -1 } else { line_of(kinds(f, t, spot, s, (Int)f.at[s], (Int)f.at[s + 1], 0)) })));
+}
+// Along a line the surface's own planes do not notice when it shrinks: there a
+// plane that stands on the edge does.
+List(Float) hem(Fans f, List(Int(32)) t, Piece o, List(Int(32)) line, Int i, Int a, Int b, Int c, List(Float) q) {
+    if (i >= t.len()) { return q; }
+    Int p = (Int)t[i + a];
+    Int r = (Int)t[i + b];
+    Int s = (Int)o.spot[p];
+    Int n1 = beside(f, t, o.spot, (Int)f.at[s], (Int)f.at[s + 1], (Int)o.spot[r], 0);
+    if (n1 != 1 && !(on_line((Int)line[s], n1) && on_line((Int)line[(Int)o.spot[r]], n1))) { return hem(f, t, o, line, i + 3, a, b, c, q); }
+    Int k = (Int)t[i + c];
+    Float x = o.v[p * 8];
+    Float y = o.v[p * 8 + 1];
+    Float z = o.v[p * 8 + 2];
+    Float ex = o.v[r * 8] - x;
+    Float ey = o.v[r * 8 + 1] - y;
+    Float ez = o.v[r * 8 + 2] - z;
+    Float fx = o.v[k * 8] - x;
+    Float fy = o.v[k * 8 + 1] - y;
+    Float fz = o.v[k * 8 + 2] - z;
+    Float e2 = ex * ex + ey * ey + ez * ez;
+    Float g = if (e2 > 0.0) { (ex * fx + ey * fy + ez * fz) / e2 } else { 0.0 };
+    V3 n = V3 { .x = fx - ex * g, .y = fy - ey * g, .z = fz - ez * g };
+    Float l = sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+    if (l <= 0.0) { return hem(f, t, o, line, i + 3, a, b, c, q); }
+    Float d = 0.0 - (n.x * x + n.y * y + n.z * z) / l;
+    return hem(f, t, o, line, i + 3, a, b, c, add_plane(add_plane(q, p, n.x / l, n.y / l, n.z / l, d, e2), r, n.x / l, n.y / l, n.z / l, d, e2));
+}
+
+// The corner at spot `q` that corner `c` at spot `p` becomes: one it shares a
+// triangle with, else (a seam, or flat triangles with corners of their own) the
+// one that changes least.
+Int beside_it(Fans f, List(Int(32)) t, List(Int(32)) spot, Int p, Int q, Int c, Int i, Int to) {
+    if (i >= to) { return -1; }
+    Int k = (Int)f.t[i];
+    Int a = corner_at(t, spot, k, p);
+    Int b = corner_at(t, spot, k, q);
+    if (b >= 0 && (Int)t[k + a] == c) { return (Int)t[k + b]; }
+    return beside_it(f, t, spot, p, q, c, i + 1, to);
+}
+Int least(Fans f, List(Int(32)) t, Piece o, List(Float) q, Int c, Int s, Int i, Int to, Int best, Float cost) {
+    if (i >= to) { return best; }
+    Int k = (Int)f.t[i];
+    Int d = (Int)t[k + corner_at(t, o.spot, k, s)];
+    Float e = moved(q, o.v, c, d);
+    return if (best < 0 || e < cost) { least(f, t, o, q, c, s, i + 1, to, d, e) } else { least(f, t, o, q, c, s, i + 1, to, best, cost) };
+}
+Int becomes(Fans f, List(Int(32)) t, Piece o, List(Float) q, Int p, Int s, Int c) {
+    Int d = beside_it(f, t, o.spot, p, s, c, (Int)f.at[p], (Int)f.at[p + 1]);
+    return if (d >= 0) { d } else { least(f, t, o, q, c, s, (Int)f.at[s], min((Int)f.at[s + 1], (Int)f.at[s] + crowd()), -1, 0.0) };
+}
+// What moving all corners at `p` to `q` costs; below 0: it cannot be done, as
+// a triangle would turn over.
+type Cost = { Float v; Float area; };
+Cost costs(Fans f, List(Int(32)) t, Piece o, List(Float) q, Int p, Int to_spot, Int i, Int to, Int last, Float sum, Float area) {
+    if (i >= to) { return Cost { .v = max(0.0, sum), .area = area }; }
+    Int k = (Int)f.t[i];
+    Int a = corner_at(t, o.spot, k, p);
+    Int c = (Int)t[k + a];
+    Int d = becomes(f, t, o, q, p, to_spot, c);
+    if (corner_at(t, o.spot, k, to_spot) < 0 && turns(o.v, c, d, (Int)t[k + (a + 1) % 3], (Int)t[k + (a + 2) % 3])) { return Cost { .v = -1.0, .area = 1.0 }; }
+    // each corner of the spot counts once
+    if (c == last || seen(f, t, o.spot, p, c, (Int)f.at[p], i)) { return costs(f, t, o, q, p, to_spot, i + 1, to, c, sum, area); }
+    return costs(f, t, o, q, p, to_spot, i + 1, to, c, sum + moved(q, o.v, c, d), area + q[c * 31 + 30]);
+}
+Bool seen(Fans f, List(Int(32)) t, List(Int(32)) spot, Int p, Int c, Int i, Int to) {
+    if (i >= to) { return false; }
+    Int k = (Int)f.t[i];
+    if ((Int)t[k + corner_at(t, spot, k, p)] == c) { return true; }
+    return seen(f, t, spot, p, c, i + 1, to);
+}
+// Whether a triangle faces elsewhere once its corner `c` lies at `d`.
+Bool turns(List(Float) v, Int c, Int d, Int a, Int b) {
+    Float ax = v[a * 8];
+    Float ay = v[a * 8 + 1];
+    Float az = v[a * 8 + 2];
+    Float ex = v[b * 8] - ax;
+    Float ey = v[b * 8 + 1] - ay;
+    Float ez = v[b * 8 + 2] - az;
+    V3 n = cross(ex, ey, ez, v[c * 8] - ax, v[c * 8 + 1] - ay, v[c * 8 + 2] - az);
+    V3 m = cross(ex, ey, ez, v[d * 8] - ax, v[d * 8 + 1] - ay, v[d * 8 + 2] - az);
+    Float nn = n.x * n.x + n.y * n.y + n.z * n.z;
+    Float mm = m.x * m.x + m.y * m.y + m.z * m.z;
+    Float nm = n.x * m.x + n.y * m.y + n.z * m.z;
+    // more than about 75 degrees
+    return nm <= 0.0 || nm * nm < nn * mm * 0.0625;
+}
+
+// A spot with more triangles than this stays, and only so many of a spot's
+// corners are looked at, or a file made for it would take for ever.
+Int crowd() { return 64; }
+// The moves worth a look: along each edge, from every spot that is free. A
+// spot on a line goes along that only.
+Bool may(List(Int(32)) held, List(Int(32)) line, Fans f, List(Int(32)) t, List(Int(32)) spot, Int p, Int q) {
+    if ((Int)held[p] == 1 || p == q) { return false; }
+    Int e = (Int)line[p];
+    return e == 0 || (e > 0 && on_line(e, beside(f, t, spot, (Int)f.at[p], (Int)f.at[p + 1], q, 0)));
+}
+ListBuf(Int) move(Fans f, List(Int(32)) t, Piece o, List(Float) q, List(Int(32)) line, Int p, Int to, Float k, ListBuf(Int) out) {
+    if (!may(o.held, line, f, t, o.spot, p, to)) { return out; }
+    Cost c = costs(f, t, o, q, p, to, (Int)f.at[p], (Int)f.at[p + 1], -1, 0.0, 0.0);
+    if (c.v < 0.0) { return out; }
+    Float e = min(1.0, sqrt(c.v / max(c.area, 0.000000000000000000000001)) * k);
+    return out.push(((Int)(e * 1073741824.0) << 32) | (p << 16) | to);
+}
+List(Int) moves(Fans f, List(Int(32)) t, Piece o, List(Float) q, List(Int(32)) line, Float k, Int i, ListBuf(Int) out) {
+    if (i >= t.len()) { return out.finish(); }
+    Int a = (Int)o.spot[(Int)t[i]];
+    Int b = (Int)o.spot[(Int)t[i + 1]];
+    Int c = (Int)o.spot[(Int)t[i + 2]];
+    // the other way round is another triangle's, but at a rim
+    return moves(f, t, o, q, line, k, i + 3, back(f, t, o, q, line, c, a, k, back(f, t, o, q, line, b, c, k, back(f, t, o, q, line, a, b, k, move(f, t, o, q, line, c, a, k, move(f, t, o, q, line, b, c, k, move(f, t, o, q, line, a, b, k, out)))))));
+}
+ListBuf(Int) back(Fans f, List(Int(32)) t, Piece o, List(Float) q, List(Int(32)) line, Int a, Int b, Float k, ListBuf(Int) out) {
+    return if (line[b] > 0) { move(f, t, o, q, line, b, a, k, out) } else { out };
+}
+
+// Moves are made from the cheapest up; what lies around one is left alone
+// until the next round, when all is counted again.
+Bool any_busy(Fans f, List(Int(32)) t, List(Int(32)) spot, List(Int(32)) busy, Int i, Int to) {
+    if (i >= to) { return false; }
+    Int k = (Int)f.t[i];
+    if ((Int)busy[(Int)spot[(Int)t[k]]] + (Int)busy[(Int)spot[(Int)t[k + 1]]] + (Int)busy[(Int)spot[(Int)t[k + 2]]] > 0) { return true; }
+    return any_busy(f, t, spot, busy, i + 1, to);
+}
+List(Int(32)) keep_busy(Fans f, List(Int(32)) t, List(Int(32)) spot, List(Int(32)) busy, Int i, Int to) {
+    if (i >= to) { return busy; }
+    Int k = (Int)f.t[i];
+    return keep_busy(f, t, spot, busy.with((Int)spot[(Int)t[k]], 1).with((Int)spot[(Int)t[k + 1]], 1).with((Int)spot[(Int)t[k + 2]], 1), i + 1, to);
+}
+type Merge = { List(Int(32)) goes; List(Float) q; };
+Merge merge(Fans f, List(Int(32)) t, Piece o, Int p, Int to_spot, Int i, Int to, List(Int(32)) goes, List(Float) q) {
+    if (i >= to) { return Merge { .goes = goes, .q = q }; }
+    Int k = (Int)f.t[i];
+    Int c = (Int)t[k + corner_at(t, o.spot, k, p)];
+    if ((Int)goes[c] != c) { return merge(f, t, o, p, to_spot, i + 1, to, goes, q); }
+    Int d = becomes(f, t, o, q, p, to_spot, c);
+    return merge(f, t, o, p, to_spot, i + 1, to, goes.with(c, (Int(32))d), join(q, c, d, 0));
+}
+type Round = { List(Int(32)) goes; List(Float) q; Int gone; Int worst; };
+Round made(Fans f, List(Int(32)) t, Piece o, List(Int) m, Int i, Int want, Int most, List(Int(32)) busy, List(Int(32)) goes, List(Float) q, Int gone, Int worst) {
+    if (i >= m.len() || gone >= want || (gone > 0 && (m[i] >> 32) > most)) { return Round { .goes = goes, .q = q, .gone = gone, .worst = worst }; }
+    Int p = (m[i] >> 16) & 65535;
+    Int to = m[i] & 65535;
+    Int from = (Int)f.at[p];
+    Int end = (Int)f.at[p + 1];
+    if (any_busy(f, t, o.spot, busy, from, end)) { return made(f, t, o, m, i + 1, want, most, busy, goes, q, gone, worst); }
+    Merge g = merge(f, t, o, p, to, from, end, goes, q);
+    Int lost = beside(f, t, o.spot, from, end, to, 0);
+    return made(f, t, o, m, i + 1, want, most, keep_busy(f, t, o.spot, busy, from, end), g.goes, g.q, gone + lost, max(worst, m[i] >> 32));
+}
+List(Int(32)) left(List(Int(32)) t, List(Int(32)) spot, List(Int(32)) goes, Int i, ListBuf(Int(32)) o) {
+    if (i >= t.len()) { return o.finish(); }
+    Int(32) a = goes[(Int)t[i]];
+    Int(32) b = goes[(Int)t[i + 1]];
+    Int(32) c = goes[(Int)t[i + 2]];
+    Int(32) x = spot[(Int)a];
+    Int(32) y = spot[(Int)b];
+    Int(32) z = spot[(Int)c];
+    return left(t, spot, goes, i + 3, if (x == y || y == z || z == x) { o } else { o.push(a).push(b).push(c) });
+}
+List(Int(32)) counting(Int n, Int i, ListBuf(Int(32)) o) { if (i >= n) { return o.finish(); } return counting(n, i + 1, o.push((Int(32))i)); }
+type Rest = { List(Int(32)) t; Int worst; };
+Rest rounds(Piece o, List(Int(32)) t, List(Float) q, Int want, Float k, Int worst, Int left_over) {
+    if (t.len() / 3 <= want || left_over <= 0) { return Rest { .t = t, .worst = worst }; }
+    Fans f = fans(t, o.spot, o.spots);
+    List(Int) m = sort(moves(f, t, o, q, lines(f, t, o.spot, 0, o.spots, ListBuf()), k, 0, ListBuf()));
+    if (m.len() == 0) { return Rest { .t = t, .worst = worst }; }
+    // not far past what a round of only the cheapest would cost
+    Int most = (m[min(m.len() - 1, (t.len() / 3 - want) * 2)] >> 32) * 3 / 2;
+    Round r = made(f, t, o, m, 0, t.len() / 3 - want, most, filled(o.spots, 0, ListBuf()), counting(o.corner.len(), 0, ListBuf()), q, 0, worst);
+    if (r.gone == 0) { return Rest { .t = t, .worst = worst }; }
+    return rounds(o, left(t, o.spot, r.goes, 0, ListBuf()), r.q, want, k, r.worst, left_over - 1);
+}
+List(Int(32)) named_back(List(Int(32)) t, List(Int(32)) corner, Int i, ListBuf(Int(32)) o) { if (i >= t.len()) { return o.finish(); } return named_back(t, corner, i + 1, o.push(corner[(Int)t[i]])); }
+
+// How many metres one step of a picture place is, over all triangles.
+type Areas = { Float space; Float picture; };
+Areas areas(Skinned s, List(Int(32)) t, Int i, Float a, Float b) {
+    if (i >= t.len()) { return Areas { .space = a, .picture = b }; }
+    Int p = (Int)t[i];
+    Int q = (Int)t[i + 1];
+    Int r = (Int)t[i + 2];
+    Float x = (Float)s.at[p * 3];
+    Float y = (Float)s.at[p * 3 + 1];
+    Float z = (Float)s.at[p * 3 + 2];
+    V3 n = cross((Float)s.at[q * 3] - x, (Float)s.at[q * 3 + 1] - y, (Float)s.at[q * 3 + 2] - z, (Float)s.at[r * 3] - x, (Float)s.at[r * 3 + 1] - y, (Float)s.at[r * 3 + 2] - z);
+    Float u = part(s.uv, p * 2, 1.0);
+    Float v = part(s.uv, p * 2 + 1, 1.0);
+    Float w = (part(s.uv, q * 2, 1.0) - u) * (part(s.uv, r * 2 + 1, 1.0) - v) - (part(s.uv, r * 2, 1.0) - u) * (part(s.uv, q * 2 + 1, 1.0) - v);
+    return areas(s, t, i + 3, a + sqrt(n.x * n.x + n.y * n.y + n.z * n.z), b + abs(w));
+}
+
+/// The triangles `t` (three corners each) thinned to `want`, or as near as it
+/// goes. Spots whose `owner` is -2 stay. `r`: how large the piece is.
+pub Thin simplify(Skinned s, List(Int(32)) t, List(Int(32)) owner, Int want, Float r) {
+    List(Int) i = ids(t, s.spot, 0, ListBuf());
+    List(Int) u = alone(sort(i), 0, ListBuf());
+    List(Int(32)) spot = spot_ids(u, 0, -1, ListBuf());
+    Int spots = (Int)spot[spot.len() - 1] + 1;
+    if (r <= 0.0 || spots > 65535) { return Thin { .tris = t, .off = 0.0 }; }
+    Areas a = areas(s, t, 0, 0.0, 0.0);
+    Float ku = if (a.picture > 0.0) { sqrt(a.space / a.picture) } else { 0.0 };
+    Piece o = Piece { .corner = corner_ids(u, 0, ListBuf()), .spot = spot, .v = values(s, u, 0, r * 0.05, ku * 0.5, ListBuf()), .held = kept_spots(u, owner, 0, ListBuf()), .spots = spots };
+    List(Int(32)) mine = left(renamed(i, u, 0, ListBuf()), spot, counting(u.len(), 0, ListBuf()), 0, ListBuf());
+    Fans f = fans(mine, spot, spots);
+    List(Int(32)) line = lines(f, mine, spot, 0, spots, ListBuf());
+    List(Float) q = hem(f, mine, o, line, 0, 2, 0, 1, hem(f, mine, o, line, 0, 1, 2, 0, hem(f, mine, o, line, 0, 0, 1, 2, summed(o.v, mine, 0, zeros(u.len() * 31, ListBuf())))));
+    Rest e = rounds(o, mine, q, want, 1.0 / r, 0, 40);
+    return Thin { .tris = named_back(e.t, o.corner, 0, ListBuf()), .off = (Float)e.worst / 1073741824.0 * r };
+}
+List(Float) zeros(Int n, ListBuf(Float) o) { if (n <= 0) { return o.finish(); } return zeros(n - 1, o.push(0.0)); }

@@ -1,0 +1,45 @@
+// cluster FILE OUT: the clusters of every surface of a model, for the tests:
+// numbers of 4 bytes, as tests/bake/clusters.py reads them.
+import "json.resid";
+import "gltf.resid";
+import "simplify.resid";
+import "clusters.resid";
+import "../engine/bytes.resid";
+import "../engine/save.resid";
+
+ListBuf(UInt(8)) ints(ListBuf(UInt(8)) o, List(Int(32)) v, Int i) { if (i >= v.len()) { return o; } return ints(put(o, (Int)v[i], 4), v, i + 1); }
+ListBuf(UInt(8)) reals(ListBuf(UInt(8)) o, List(Float(32)) v, Int i) { if (i >= v.len()) { return o; } return reals(put(o, float_bits(v[i]), 4), v, i + 1); }
+ListBuf(UInt(8)) small(ListBuf(UInt(8)) o, List(UInt(8)) v, Int i) { if (i >= v.len()) { return o; } return small(o.push(v[i]), v, i + 1); }
+ListBuf(UInt(8)) real(ListBuf(UInt(8)) o, Float v) { return put(o, float_bits((Float(32))v), 4); }
+ListBuf(UInt(8)) ball(ListBuf(UInt(8)) o, Ball b) { return real(real(real(real(o, b.x), b.y), b.z), b.r); }
+List(UInt(8)) one(Cluster c) {
+    ListBuf(UInt(8)) o = put(put(ListBuf(), c.corners.len(), 4), c.tris.len(), 4);
+    return ball(real(ball(real(ball(small(ints(o, c.corners, 0), c.tris, 0), c.ball), c.off), c.lod), c.up), c.up_lod).finish();
+}
+List(UInt(8)) all(List(Cluster) c, Int i, List(UInt(8)) o) { if (i >= c.len()) { return o; } return all(c, i + 1, o.concat(one(c[i]))); }
+List(UInt(8)) surface(Surface p) {
+    List(Cluster) c = clusters_of(p.at, p.out, if (p.uv.len() > 0) { p.uv[0] } else { [] }, p.tris);
+    ListBuf(UInt(8)) o = put(put(put(ListBuf(), p.at.len(), 4), p.tris.len(), 4), c.len(), 4);
+    return ints(reals(o, p.at, 0), p.tris, 0).finish().concat(all(c, 0, []));
+}
+List(UInt(8)) each(List(Surface) p, Int i, List(UInt(8)) o) { if (i >= p.len()) { return o; } return each(p, i + 1, o.concat(surface(p[i]))); }
+
+Int slash(Str s, Int i) { if (i <= 0 || str_char_at(s, i - 1) == 47) { return i; } return slash(s, i - 1); }
+@requires(filesystem(readonly))
+Result(Model, Str) model(Str f) {
+    if (!str_ends_with(f, ".gltf")) { return match glb_read(filesystem.read_bytes_u8(f)) { Ok(g) => gltf_read(g.j, g.bin), Err(e) => Err(e) }; }
+    Str dir = str_slice(f, 0, slash(f, str_len(f)));
+    return match json_read(filesystem.read_bytes_u8(f)) {
+        Err(e) => Err(e),
+        Ok(j) => match gltf_buffer(j) { Err(e) => Err(e), Ok(n) => gltf_read(j, if (n == "") { [] } else { filesystem.read_bytes_u8(dir + n) }) }
+    };
+}
+@requires(terminal)
+Int refused(Str e) { println("refused: " + e); return 1; }
+@requires(args, filesystem, terminal)
+Int main() {
+    return match model(args.get(1)) {
+        Err(e) => refused(e),
+        Ok(m) => if (filesystem.write_bytes(args.get(2), each(m.parts, 0, []))) { 0 } else { refused("cannot write") }
+    };
+}
