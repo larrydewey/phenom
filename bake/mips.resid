@@ -1,0 +1,146 @@
+// The smaller copies of a texture, each half as wide and high as the one
+// before, down to one point. Each is made from the one before without rounding
+// in between.
+//
+// Colours are averaged as light, not as the numbers a file holds, which would
+// darken them, and count as much as they cover, so that what is hidden behind
+// a clear point does not bleed out. Normals are averaged as arrows and made one
+// long again. Everything else is averaged as it is.
+import "fmath.resid";
+import "image.resid";
+import "fit.resid";
+
+pub type Holds = Colours | Normals | Numbers;
+Int kind_of(Holds h) { return match h { Colours => 0, Normals => 1, Numbers => 2 }; }
+
+type Level = { Int wide; Int high; List(Float(32)) v; };
+
+// ─── Light ─────────────────────────────────────────────────────────────
+
+Float to_light(Float v) { return if (v <= 0.04045) { v / 12.92 } else { fm_pow((v + 0.055) / 1.055, 2.4) }; }
+Float from_light(Float v) { return if (v <= 0.0031308) { v * 12.92 } else { 1.055 * fm_pow(v, 1.0 / 2.4) - 0.055 }; }
+List(Float(32)) lights(Int i, ListBuf(Float(32)) o) { if (i >= 256) { return o.finish(); } return lights(i + 1, o.push((Float(32))to_light((Float)i / 255.0))); }
+// The light at which each number gives way to the next.
+List(Float(32)) borders(Int i, ListBuf(Float(32)) o) { if (i >= 255) { return o.push(2.0).finish(); } return borders(i + 1, o.push((Float(32))to_light(((Float)i + 0.5) / 255.0))); }
+// The number for a light, from a guess that is never too high.
+Int climb(List(Float(32)) b, Float(32) v, Int i) { if (v < b[i]) { return i; } return climb(b, v, i + 1); }
+List(UInt(8)) guesses(List(Float(32)) b, Int i, ListBuf(UInt(8)) o) { if (i > 4096) { return o.finish(); } return guesses(b, i + 1, o.push((UInt(8))climb(b, (Float(32))((Float)i / 4096.0), 0))); }
+
+/// Tables made once for all textures.
+pub type Light = { List(Float(32)) of_number; List(Float(32)) border; List(UInt(8)) guess; };
+pub Light light_tables() {
+    List(Float(32)) b = borders(0, ListBuf());
+    return Light { .of_number = lights(0, ListBuf()), .border = b, .guess = guesses(b, 0, ListBuf()) };
+}
+Int number(Light t, Float(32) v) {
+    Float(32) c = max((Float(32))0.0, min((Float(32))1.0, v));
+    return climb(t.border, c, (Int)t.guess[(Int)(c * (Float(32))4096.0)]);
+}
+
+// ─── To numbers and back ───────────────────────────────────────────────
+
+// Colours are held times their cover; a clear point still counts a little.
+Float(32) faint() { return 0.0009765625; }
+Bool covers(Int ways) { return ways == 2 || ways == 4; }
+List(Float(32)) opened(Light t, Image m, Int kind, Int i, ListBuf(Float(32)) o) {
+    if (i >= m.px.len()) { return o.finish(); }
+    Int c = i % m.ways;
+    Int v = (Int)m.px[i];
+    Bool last = covers(m.ways) && c == m.ways - 1;
+    if (kind == 0 && !last) {
+        Float(32) k = if (covers(m.ways)) { (Float(32))m.px[i - c + m.ways - 1] * (Float(32))0.003921569 + faint() } else { (Float(32))1.0 };
+        return opened(t, m, kind, i + 1, o.push(t.of_number[v] * k));
+    }
+    return opened(t, m, kind, i + 1, o.push(if (kind == 1 && !last) { (Float(32))v * (Float(32))0.007843138 - (Float(32))1.0 } else { (Float(32))v * (Float(32))0.003921569 }));
+}
+UInt(8) byte(Float(32) v) { return (UInt(8))(Int)whole1(held(v * (Float(32))255.0)); }
+ListBuf(UInt(8)) coloured(Light t, List(Float(32)) v, Int at, Int i, Int n, Float(32) k, ListBuf(UInt(8)) o) {
+    if (i >= n) { return o; }
+    return coloured(t, v, at, i + 1, n, k, o.push((UInt(8))number(t, v[at + i] * k)));
+}
+ListBuf(UInt(8)) plain(List(Float(32)) v, Int at, Int i, Int n, ListBuf(UInt(8)) o) { if (i >= n) { return o; } return plain(v, at, i + 1, n, o.push(byte(v[at + i]))); }
+ListBuf(UInt(8)) arrow(List(Float(32)) v, Int at, ListBuf(UInt(8)) o) {
+    Float x = (Float)v[at];
+    Float y = (Float)v[at + 1];
+    Float z = (Float)v[at + 2];
+    Float l = sqrt(x * x + y * y + z * z);
+    Float k = if (l < 0.000001) { 0.0 } else { 0.5 / l };
+    Float up = if (l < 0.000001) { 1.0 } else { z * k + 0.5 };
+    return o.push(byte((Float(32))(x * k + 0.5))).push(byte((Float(32))(y * k + 0.5))).push(byte((Float(32))up));
+}
+List(UInt(8)) closed(Light t, Level l, Int ways, Int kind, Float(32) more, Int at, ListBuf(UInt(8)) o) {
+    if (at >= l.v.len()) { return o.finish(); }
+    Int n = if (covers(ways)) { ways - 1 } else { ways };
+    Float(32) a = if (covers(ways)) { l.v[at + n] } else { (Float(32))1.0 };
+    Float(32) k = if (covers(ways)) { (Float(32))1.0 / (a + faint()) } else { (Float(32))1.0 };
+    ListBuf(UInt(8)) p = if (kind == 0) { coloured(t, l.v, at, 0, n, k, o) } else { if (kind == 1 && n == 3) { arrow(l.v, at, o) } else { plain(l.v, at, 0, n, o) } };
+    return closed(t, l, ways, kind, more, at + ways, if (covers(ways)) { p.push(byte(a * more)) } else { p });
+}
+
+// ─── Halving ───────────────────────────────────────────────────────────
+
+// How much of points 2i, 2i + 1 and 2i + 2 goes into point i when `n` points
+// become n / 2: an odd row has no pairs, and every point must count the same.
+Float(32) share(Int n, Int i, Int k) {
+    if (n == 1) { return (Float(32))(if (k == 0) { 1.0 } else { 0.0 }); }
+    if (n % 2 == 0) { return (Float(32))(if (k < 2) { 0.5 } else { 0.0 }); }
+    Int h = n / 2;
+    return (Float(32))((Float)(if (k == 0) { h - i } else { if (k == 1) { h } else { i + 1 } }) / (Float)n);
+}
+List(Float(32)) shares(Int n, Int i, ListBuf(Float(32)) o) {
+    if (i >= max(1, n / 2)) { return o.finish(); }
+    return shares(n, i + 1, o.push(share(n, i, 0)).push(share(n, i, 1)).push(share(n, i, 2)));
+}
+Float(32) across(List(Float(32)) v, Int at, Int ways, Float(32) a, Float(32) b, Float(32) c) {
+    Float(32) s = v[at] * a + (if (b > 0.0) { v[at + ways] * b } else { (Float(32))0.0 });
+    return if (c > 0.0) { s + v[at + 2 * ways] * c } else { s };
+}
+List(Float(32)) half_row(Level l, Int ways, List(Float(32)) sx, Int y, Float(32) a, Float(32) b, Float(32) c, Int i, Int n, ListBuf(Float(32)) o) {
+    if (i >= n) { return o.finish(); }
+    Int x = i / ways;
+    Int at = (y * l.wide + x * 2) * ways + i % ways;
+    Int s = l.wide * ways;
+    Float(32) p = sx[x * 3];
+    Float(32) q = sx[x * 3 + 1];
+    Float(32) r = sx[x * 3 + 2];
+    Float(32) u = across(l.v, at, ways, p, q, r) * a + (if (b > 0.0) { across(l.v, at + s, ways, p, q, r) * b } else { (Float(32))0.0 });
+    Float(32) w = if (c > 0.0) { u + across(l.v, at + 2 * s, ways, p, q, r) * c } else { u };
+    return half_row(l, ways, sx, y, a, b, c, i + 1, n, o.push(w));
+}
+List(Float(32)) half_rows(Level l, Int ways, List(Float(32)) sx, List(Float(32)) sy, Int y, List(Float(32)) o) {
+    if (y >= max(1, l.high / 2)) { return o; }
+    return half_rows(l, ways, sx, sy, y + 1, o.concat(half_row(l, ways, sx, y * 2, sy[y * 3], sy[y * 3 + 1], sy[y * 3 + 2], 0, max(1, l.wide / 2) * ways, ListBuf())));
+}
+Level half(Level l, Int ways) { return Level { .wide = max(1, l.wide / 2), .high = max(1, l.high / 2), .v = half_rows(l, ways, shares(l.wide, 0, ListBuf()), shares(l.high, 0, ListBuf()), 0, []) }; }
+
+// ─── Leaves ────────────────────────────────────────────────────────────
+
+// How many points a cut leaves standing when cover counts `more` times.
+Int standing(List(Float(32)) v, Int at, Int ways, Float(32) cut, Float(32) more, Int n) {
+    if (at >= v.len()) { return n; }
+    return standing(v, at + ways, ways, cut, more, if (v[at] * more >= cut) { n + 1 } else { n });
+}
+// Averaged leaves thin out; cover is raised until as much of them stands as
+// in the whole picture.
+Float raise(Level l, Int ways, Float(32) cut, Float want, Float lo, Float hi, Int n) {
+    if (n <= 0) { return hi; }
+    Float m = (lo + hi) / 2.0;
+    Bool enough = (Float)standing(l.v, ways - 1, ways, cut, (Float(32))m, 0) >= want * (Float)(l.wide * l.high);
+    return if (enough) { raise(l, ways, cut, want, lo, m, n - 1) } else { raise(l, ways, cut, want, m, hi, n - 1) };
+}
+
+List(Image) down(Light t, Level l, Int ways, Int kind, Float(32) cut, Float want, List(Image) o) {
+    if (l.wide == 1 && l.high == 1) { return o; }
+    Level h = half(l, ways);
+    Float more = if (cut > 0.0 && want > 0.0) { raise(h, ways, cut, want, 0.25, 4.0, 10) } else { 1.0 };
+    return down(t, h, ways, kind, cut, want, o.concat([Image { .wide = h.wide, .high = h.high, .ways = ways, .px = closed(t, h, ways, kind, (Float(32))more, 0, ListBuf()) }]));
+}
+/// The picture and all its smaller copies. `cut`: the cover, 0 to 1, below
+/// which a material leaves a point out, or 0 when it leaves none out.
+pub List(Image) mips(Light t, Image m, Holds h, Float cut) {
+    Int kind = kind_of(h);
+    Level l = Level { .wide = m.wide, .high = m.high, .v = opened(t, m, kind, 0, ListBuf()) };
+    Float(32) c = if (covers(m.ways)) { (Float(32))cut } else { (Float(32))0.0 };
+    Float want = if (c > 0.0) { (Float)standing(l.v, m.ways - 1, m.ways, c, 1.0, 0) / (Float)(m.wide * m.high) } else { 0.0 };
+    return down(t, l, m.ways, kind, c, want, [m]);
+}

@@ -1,0 +1,249 @@
+// Textures for PCs: BC7 for colours and BC5 for normals, 16 bytes for each
+// block of 4 x 4 points. A block of BC7 says which of eight ways it is packed
+// in; four are written here:
+//
+//   6: one line through red, green, blue and cover, 16 steps
+//   5: one line through the colours, 4 steps, and cover on its own
+//   1: the block in two parts of 64 shapes, a line for each, 8 steps
+//   3: the same with finer ends, 4 steps
+//
+// The fast way writes 6 alone, or 5 where cover goes its own way; the slow one
+// tries all four and keeps the nearest.
+import "fit.resid";
+import "image.resid";
+
+/// 128 bits, and how far they are from what was wanted (squared, summed).
+pub type Packed = { UInt(64) lo; UInt(64) hi; Float(32) off; };
+
+// ─── Bits ──────────────────────────────────────────────────────────────
+
+pub type Bits = { UInt(64) lo; UInt(64) hi; Int n; };
+/// `v` after the bits so far, its low `c` bits.
+pub Bits put(Bits b, Int v, Int c) {
+    UInt(64) u = (UInt(64))v;
+    if (b.n >= 64) { return Bits { .lo = b.lo, .hi = b.hi | (u << (b.n - 64)), .n = b.n + c }; }
+    if (b.n + c <= 64) { return Bits { .lo = b.lo | (u << b.n), .hi = b.hi, .n = b.n + c }; }
+    return Bits { .lo = b.lo | (u << b.n), .hi = u >> (64 - b.n), .n = b.n + c };
+}
+// The steps, `c` bits each and one fewer at the two points that need none.
+Bits put_steps(Bits b, Vec(Float(32), 16) s, Int c, Int other, Int i) {
+    if (i >= 16) { return b; }
+    return put_steps(put(b, (Int)s[i], if (i == 0 || i == other) { c - 1 } else { c }), s, c, other, i + 1);
+}
+
+// ─── Fitting one line ──────────────────────────────────────────────────
+
+/// A line whose ends can be written, and how far the points are from it.
+type Fit = { Ends e; Float(32) off; };
+
+Float(32) bit(Bool b) { return if (b) { (Float(32))1.0 } else { (Float(32))0.0 }; }
+Float(32) sq(Float(32) v) { return v * v; }
+Float(32) clamp1(Float(32) v, Float(32) hi) { return max((Float(32))0.0, min(hi, v)); }
+// Seven bits and one more that the four colours of an end share.
+Float(32) near2(Float(32) v, Float(32) p) { return clamp1(whole1((v - p) * (Float(32))0.5), (Float(32))127.0) * (Float(32))2.0 + p; }
+// Seven bits, the highest again as the eighth.
+Float(32) near7(Float(32) v) { return seven(clamp1(whole1(v * (Float(32))0.49803922), (Float(32))127.0)); }
+Float(32) seven(Float(32) n) { return n * (Float(32))2.0 + bit(n >= 64.0); }
+// Six bits and a shared one, and then as near7.
+Float(32) near6(Float(32) v, Float(32) p) { return seven(clamp1(whole1((v * (Float(32))0.49803922 - p) * (Float(32))0.5), (Float(32))63.0) * (Float(32))2.0 + p); }
+
+Ends with_p(Ends e, Float(32) p, Float(32) q) { return Ends { .r0 = near2(e.r0, p), .g0 = near2(e.g0, p), .b0 = near2(e.b0, p), .a0 = near2(e.a0, p), .r1 = near2(e.r1, q), .g1 = near2(e.g1, q), .b1 = near2(e.b1, q), .a1 = near2(e.a1, q) }; }
+Ends with_six(Ends e, Float(32) p) { return Ends { .r0 = near6(e.r0, p), .g0 = near6(e.g0, p), .b0 = near6(e.b0, p), .a0 = 255.0, .r1 = near6(e.r1, p), .g1 = near6(e.g1, p), .b1 = near6(e.b1, p), .a1 = 255.0 }; }
+Float(32) off0(Ends a, Ends b) { return sq(a.r0 - b.r0) + sq(a.g0 - b.g0) + sq(a.b0 - b.b0) + sq(a.a0 - b.a0); }
+Float(32) off1(Ends a, Ends b) { return sq(a.r1 - b.r1) + sq(a.g1 - b.g1) + sq(a.b1 - b.b1) + sq(a.a1 - b.a1); }
+
+// The nearest ends each way can write. Way 3 has no cover to be off.
+Ends written(Ends e, Int way) {
+    if (way == 6 || way == 3) {
+        Ends z = with_p(e, 0.0, 0.0);
+        Ends o = with_p(e, 1.0, 1.0);
+        Float(32) c = bit(way == 3);
+        Bool p = off0(o, e) - c * sq(o.a0 - e.a0) < off0(z, e) - c * sq(z.a0 - e.a0);
+        Bool q = off1(o, e) - c * sq(o.a1 - e.a1) < off1(z, e) - c * sq(z.a1 - e.a1);
+        return with_p(e, bit(p), bit(q));
+    }
+    if (way == 1) {
+        Ends z = with_six(e, 0.0);
+        Ends o = with_six(e, 1.0);
+        return if (off0(z, e) + off1(z, e) <= off0(o, e) + off1(o, e)) { z } else { o };
+    }
+    return Ends { .r0 = near7(e.r0), .g0 = near7(e.g0), .b0 = near7(e.b0), .a0 = whole1(e.a0), .r1 = near7(e.r1), .g1 = near7(e.g1), .b1 = near7(e.b1), .a1 = whole1(e.a1) };
+}
+
+// What a colour between two ends is, as the GPU counts it: `u` in 64ths.
+Vec(Float(32), 16) between(Vec(Float(32), 16) u, Float(32) a, Float(32) b) { return whole((u * (b - a) + a * (Float(32))64.0) * (Float(32))0.015625 + (Float(32))0.0078125); }
+Vec(Float(32), 16) part_of(Vec(Float(32), 16) s, Float(32) most) { return whole(s * ((Float(32))64.0 / most)); }
+
+Float(32) off_by(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Vec(Float(32), 16) w, Vec(Float(32), 16) u, Ends e, Float(32) cover) {
+    Vec(Float(32), 16) dr = between(u, e.r0, e.r1) - r;
+    Vec(Float(32), 16) dg = between(u, e.g0, e.g1) - g;
+    Vec(Float(32), 16) db = between(u, e.b0, e.b1) - b;
+    Vec(Float(32), 16) da = between(u, e.a0, e.a1) - a;
+    return total((dr * dr + dg * dg + db * db + da * da * cover) * w);
+}
+// Ends, the steps between them, the best ends for those steps, and again.
+Fit fitted(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Vec(Float(32), 16) w, Ends e, Int way, Float(32) most, Int rounds, Fit best) {
+    Ends q = written(e, way);
+    Vec(Float(32), 16) u = part_of(steps(r, g, b, a, q, most), most);
+    Float(32) off = off_by(r, g, b, a, w, u, q, bit(way != 3 && way != 1));
+    Fit now = if (off < best.off) { Fit { .e = q, .off = off } } else { best };
+    if (rounds <= 0 || off >= best.off || off == 0.0) { return now; }
+    return fitted(r, g, b, a, w, best_ends(r, g, b, a, w, u * (Float(32))0.015625, q), way, most, rounds - 1, now);
+}
+Fit fit(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Vec(Float(32), 16) w, Int way, Float(32) most, Int rounds) {
+    Ends e = line_through(r, g, b, a, w, if (rounds > 1) { 6 } else { 3 });
+    return fitted(r, g, b, a, w, e, way, most, rounds, Fit { .e = e, .off = 1000000000.0 });
+}
+
+// ─── Writing ───────────────────────────────────────────────────────────
+
+pub Ends turned(Ends e) { return Ends { .r0 = e.r1, .g0 = e.g1, .b0 = e.b1, .a0 = e.a1, .r1 = e.r0, .g1 = e.g0, .b1 = e.b0, .a1 = e.a0 }; }
+// A point whose step has a bit less must lie in the first half.
+Bool must_turn(Vec(Float(32), 16) s, Int at, Float(32) most) { return s[at] * (Float(32))2.0 > most; }
+Bits start(Int v, Int c) { return Bits { .lo = (UInt(64))v, .hi = 0, .n = c }; }
+Bits pair(Bits b, Float(32) x, Float(32) y, Int drop, Int c) { return put(put(b, (Int)x >> drop, c), (Int)y >> drop, c); }
+Packed packed(Bits b, Float(32) off) { return Packed { .lo = b.lo, .hi = b.hi, .off = off }; }
+
+Packed pack6(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Int rounds) {
+    Vec(Float(32), 16) w = splat(1.0);
+    Fit f = fit(r, g, b, a, w, 6, 15.0, rounds);
+    Vec(Float(32), 16) s0 = steps(r, g, b, a, f.e, 15.0);
+    Bool t = must_turn(s0, 0, 15.0);
+    Ends e = if (t) { turned(f.e) } else { f.e };
+    Vec(Float(32), 16) s = if (t) { s0 * (Float(32))-1.0 + (Float(32))15.0 } else { s0 };
+    Bits h = pair(pair(pair(pair(start(64, 7), e.r0, e.r1, 1, 7), e.g0, e.g1, 1, 7), e.b0, e.b1, 1, 7), e.a0, e.a1, 1, 7);
+    return packed(put_steps(put(put(h, (Int)e.r0 & 1, 1), (Int)e.r1 & 1, 1), s, 4, 0, 0), f.off);
+}
+
+Packed pack5(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Int rounds) {
+    Vec(Float(32), 16) w = splat(1.0);
+    Vec(Float(32), 16) no = splat(0.0);
+    Fit f = fit(r, g, b, no, w, 5, 3.0, rounds);
+    Fit k = fit(no, no, no, a, w, 5, 3.0, rounds);
+    Vec(Float(32), 16) s0 = steps(r, g, b, no, f.e, 3.0);
+    Vec(Float(32), 16) c0 = steps(no, no, no, a, k.e, 3.0);
+    Bool t = must_turn(s0, 0, 3.0);
+    Bool v = must_turn(c0, 0, 3.0);
+    Ends e = if (t) { turned(f.e) } else { f.e };
+    Ends c = if (v) { turned(k.e) } else { k.e };
+    Bits h = pair(pair(pair(pair(start(32, 8), e.r0, e.r1, 1, 7), e.g0, e.g1, 1, 7), e.b0, e.b1, 1, 7), c.a0, c.a1, 0, 8);
+    Bits i = put_steps(h, if (t) { s0 * (Float(32))-1.0 + (Float(32))3.0 } else { s0 }, 2, 0, 0);
+    return packed(put_steps(i, if (v) { c0 * (Float(32))-1.0 + (Float(32))3.0 } else { c0 }, 2, 0, 0), f.off + k.off);
+}
+
+// The 64 ways to cut a block in two: a bit for each point of the second part.
+List(Int(32)) shapes() {
+    return [52428, 34952, 61166, 60616, 51328, 65260, 65224, 60544, 51200, 65516, 65152, 59392, 65512, 65280, 65520, 61440, 63248, 142, 28928, 2254, 140, 29456, 12544, 36046, 2188, 12560, 26214, 13932, 6120, 4080, 29070, 14748,
+            43690, 61680, 23130, 13260, 15420, 21930, 38550, 42330, 29646, 5064, 12876, 15324, 27030, 49980, 39270, 1632, 626, 1252, 20032, 10016, 51510, 37740, 14790, 25500, 37686, 40134, 33150, 59160, 52464, 4044, 30532, 60962];
+}
+// The point of the second part whose step has a bit less.
+List(Int(32)) second() {
+    return [15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2,
+            15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6, 6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15];
+}
+// 1 for each point whose bit is set.
+pub Vec(Float(32), 16) those(Int bits) {
+    Vec(Int(32), 16) one = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768];
+    Vec(Int(32), 16) set = one & (Int(32))bits;
+    Vec(Int(32), 16) none = splat(0);
+    Vec(Float(32), 16) yes = splat(1.0);
+    Vec(Float(32), 16) no = splat(0.0);
+    return select(set > none, yes, no);
+}
+
+Packed pack_two(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Int shape, Int way, Int rounds, Float(32) most) {
+    Vec(Float(32), 16) full = splat(255.0);
+    Vec(Float(32), 16) one = splat(1.0);
+    Vec(Float(32), 16) wy = those((Int)shapes()[shape]);
+    Vec(Float(32), 16) wx = one - wy;
+    Int at = (Int)second()[shape];
+    Fit fx = fit(r, g, b, full, wx, way, most, rounds);
+    Fit fy = fit(r, g, b, full, wy, way, most, rounds);
+    Vec(Float(32), 16) sx = steps(r, g, b, full, plain(fx.e), most);
+    Vec(Float(32), 16) sy = steps(r, g, b, full, plain(fy.e), most);
+    Bool tx = must_turn(sx, 0, most);
+    Bool ty = must_turn(sy, at, most);
+    Ends x = if (tx) { turned(fx.e) } else { fx.e };
+    Ends y = if (ty) { turned(fy.e) } else { fy.e };
+    Vec(Float(32), 16) ux = if (tx) { sx * (Float(32))-1.0 + most } else { sx };
+    Vec(Float(32), 16) uy = if (ty) { sy * (Float(32))-1.0 + most } else { sy };
+    Vec(Float(32), 16) s = ux * wx + uy * wy;
+    Int drop = if (way == 1) { 2 } else { 1 };
+    Int c = if (way == 1) { 6 } else { 7 };
+    Bits h = put(start(if (way == 1) { 2 } else { 8 }, if (way == 1) { 2 } else { 4 }), shape, 6);
+    Bits i = pair(pair(h, x.r0, x.r1, drop, c), y.r0, y.r1, drop, c);
+    Bits j = pair(pair(i, x.g0, x.g1, drop, c), y.g0, y.g1, drop, c);
+    Bits k = pair(pair(j, x.b0, x.b1, drop, c), y.b0, y.b1, drop, c);
+    Float(32) off = fx.off + fy.off;
+    if (way == 1) { return packed(put_steps(put(put(k, ((Int)x.r0 >> 1) & 1, 1), ((Int)y.r0 >> 1) & 1, 1), s, 3, at, 0), off); }
+    return packed(put_steps(put(put(put(put(k, (Int)x.r0 & 1, 1), (Int)x.r1 & 1, 1), (Int)y.r0 & 1, 1), (Int)y.r1 & 1, 1), s, 2, at, 0), off);
+}
+// Without cover, so that its steps are the colours' alone.
+Ends plain(Ends e) { return Ends { .r0 = e.r0, .g0 = e.g0, .b0 = e.b0, .a0 = 255.0, .r1 = e.r1, .g1 = e.g1, .b1 = e.b1, .a1 = 255.0 }; }
+
+pub Packed nearer(Packed a, Packed b) { return if (b.off < a.off) { b } else { a }; }
+pub List(Float(32)) cuts(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, List(Int(32)) s, Int i, List(Float(32)) o) {
+    if (i >= 64) { return o; }
+    Vec(Float(32), 16) no = splat(0.0);
+    Vec(Float(32), 16) one = splat(1.0);
+    Vec(Float(32), 16) w = those((Int)s[i]);
+    return cuts(r, g, b, s, i + 1, o.concat([off_line(r, g, b, no, w) + off_line(r, g, b, no, one - w)]));
+}
+pub Int least_at(List(Float(32)) v, Int i, Int best) { if (i >= v.len()) { return best; } return least_at(v, i + 1, if (v[i] < v[best]) { i } else { best }); }
+Packed two_parts(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, List(Float(32)) c, Int tries, Packed best) {
+    if (tries <= 0) { return best; }
+    Int k = least_at(c, 1, 0);
+    // lines cannot do better than lie where they are
+    if (c[k] >= best.off) { return best; }
+    Packed x = nearer(best, pack_two(r, g, b, k, 1, 3, 7.0));
+    return two_parts(r, g, b, c.with(k, 1000000000.0), tries - 1, nearer(x, pack_two(r, g, b, k, 3, 3, 3.0)));
+}
+
+/// One block of BC7.
+pub Packed bc7_block(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Vec(Float(32), 16) b, Vec(Float(32), 16) a, Bool slow) {
+    Packed x = pack6(r, g, b, a, if (slow) { 4 } else { 1 });
+    Vec(Bool, 16) see = a < 255.0;
+    if (x.off < 8.0) { return x; }
+    if (see.any()) { return nearer(x, pack5(r, g, b, a, if (slow) { 4 } else { 1 })); }
+    if (!slow) { return x; }
+    Packed y = nearer(x, pack5(r, g, b, a, 3));
+    return two_parts(r, g, b, cuts(r, g, b, shapes(), 0, []), 8, y);
+}
+
+// ─── BC5 ───────────────────────────────────────────────────────────────
+
+// One colour: two ends of 8 bits and 8 even steps between them.
+type One = { Float(32) hi; Float(32) lo; Float(32) off; };
+Vec(Float(32), 16) steps1(Vec(Float(32), 16) v, Float(32) hi, Float(32) lo) {
+    Vec(Float(32), 16) zero = splat(0.0);
+    Vec(Float(32), 16) top = splat(7.0);
+    return whole(max(zero, min(top, (v * (Float(32))-1.0 + hi) * ((Float(32))7.0 / max((Float(32))1.0, hi - lo)))));
+}
+One one_line(Vec(Float(32), 16) v, Float(32) hi, Float(32) lo, Int rounds, One best) {
+    Vec(Float(32), 16) s = steps1(v, hi, lo);
+    Vec(Float(32), 16) d = s * ((lo - hi) * (Float(32))0.14285715) + hi - v;
+    Float(32) off = total(d * d);
+    One now = if (off < best.off) { One { .hi = hi, .lo = lo, .off = off } } else { best };
+    if (rounds <= 0 || off >= best.off || off < 0.5) { return now; }
+    Vec(Float(32), 16) no = splat(0.0);
+    Vec(Float(32), 16) w = splat(1.0);
+    Ends e = best_ends(v, no, no, no, w, s * (Float(32))0.14285715, Ends { .r0 = hi, .g0 = 0.0, .b0 = 0.0, .a0 = 0.0, .r1 = lo, .g1 = 0.0, .b1 = 0.0, .a1 = 0.0 });
+    if (whole1(e.r0) <= whole1(e.r1)) { return now; }
+    return one_line(v, whole1(e.r0), whole1(e.r1), rounds - 1, now);
+}
+// Step 0 is the first end, 7 the last, and those between are 2 to 7.
+Bits put_ones(Bits b, Vec(Float(32), 16) s, Int i) {
+    if (i >= 16) { return b; }
+    Int v = (Int)s[i];
+    return put_ones(put(b, if (v == 0) { 0 } else { if (v == 7) { 1 } else { v + 1 } }, 3), s, i + 1);
+}
+// The first end must be the greater one; two that are the same are step 0 only.
+UInt(64) bc4(Vec(Float(32), 16) v, Bool slow) {
+    Float(32) hi = most_of(v);
+    Float(32) lo = (Float(32))0.0 - most_of(v * (Float(32))-1.0);
+    if (hi <= lo) { return (UInt(64))((Int)hi | ((Int)hi << 8)); }
+    One o = one_line(v, hi, lo, if (slow) { 4 } else { 1 }, One { .hi = hi, .lo = lo, .off = 1000000000.0 });
+    return put_ones(put(start((Int)o.hi, 8), (Int)o.lo, 8), steps1(v, o.hi, o.lo), 0).lo;
+}
+/// One block of BC5: red and green, each on its own.
+pub Packed bc5_block(Vec(Float(32), 16) r, Vec(Float(32), 16) g, Bool slow) { return Packed { .lo = bc4(r, slow), .hi = bc4(g, slow), .off = 0.0 }; }

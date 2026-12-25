@@ -341,7 +341,11 @@ file, so none of these decoders ship in it.
   groups of clusters, so detail changes smoothly without hand-made levels.
 - **Textures** become BC7 and BC5 for PCs and ASTC for Android. The encoders are
   a large piece of work and slow in any language; a fast mode is for daily use
-  and a slow one for release.
+  and a slow one for release. All take 16 bytes for 4 x 4 points. In a normal
+  packed as BC5 the two numbers are red and green; as ASTC, red and cover. The
+  shader makes the third.
+- **Smaller copies** are averaged as light, normals as arrows, and the cover of
+  leaves is raised so that they do not thin out far away.
 - **Vorbis files** are checked and repacked, not encoded again.
 - **Credits** are part of an asset's record. A pack with a missing licence does
   not build, and the credits screen is generated. Veilmark ships CC BY work and
@@ -679,6 +683,32 @@ Still open, with this document's proposal:
 
 ## 25. Measured
 
+**Packed textures, 2026-12-25.** One thread of the same cloud machine, with
+Resid's test suites on the other three. Decibels are how near the packed picture
+is to the source, unpacked by texture2ddecoder; more is nearer, and past about
+45 no one sees a difference. Beside it bc7enc (in etcpak) and ARM's astcenc at
+about the same pains, each in millions of points a second:
+
+| | Phenom | others |
+|---|---:|---:|
+| BC7 fast, map of the world | 42.8 dB, 14 | 42.9 dB, 19 |
+| BC7 fast, a cliff's colours | 46.7 dB, 11 | 47.0 dB, 18 |
+| BC7 slow, map of the world | 44.9 dB, 0.6 | 45.2 dB, 1.5 |
+| BC7 slow, a cliff's colours | 47.9 dB, 0.4 | 48.2 dB, 1.0 |
+| BC5 fast, normals of mail | 37.1 dB, 14 | |
+| ASTC fast, map of the world | 43.0 dB, 12 | 45.9 dB, 5 |
+| ASTC slow, map of the world | 45.3 dB, 0.8 | 46.3 dB, 1.5 |
+| ASTC fast, normals of mail | 33.1 dB, 4 | 35.3 dB, 0.7 |
+| ASTC slow, normals of mail | 35.6 dB, 0.6 | 37.2 dB, 0.4 |
+
+- The smaller copies are what numpy makes of the same sums, or one step of 255
+  beside it. All ten of a map 1,520 wide take 0.25 s, with reading it.
+- 84 packings of small pictures give the same bytes on x86 and on ARM under
+  emulation, slow and fast.
+- **Not built:** ASTC blocks larger than 4 x 4, which would save a phone memory,
+  and BC7's other four ways, two of which are for clear pictures.
+- **Not measured:** the P14s and any phone.
+
 **The baker's readers, 2026-12-25.** PNG, JPEG, Radiance HDR, JSON, glTF 2.0,
 Ogg Vorbis, TrueType and SVG icons, on the same cloud machine:
 
@@ -703,8 +733,8 @@ Ogg Vorbis, TrueType and SVG icons, on the same cloud machine:
 - The SVG reader found a fault in the Resid compiler: a record rebuilt in place
   from its own fields could keep an old value. It needs a Resid with that fixed.
 - Sheen and any extension a file does not require are passed over.
-- **Not built yet:** the region with no grants around each file (§12), and
-  everything that writes.
+- **Not built yet:** the region with no grants around each file (§12), clusters,
+  data tables, scenes and packs.
 
 **The ground step, 2026-12-24.** `games/ride`: a rider gallops at up to 14 m/s
 from one end to the other of a made-up land 8 km long and 2 km wide, 48,000 ticks

@@ -1,0 +1,34 @@
+// pack WAY FILE OUT: a PNG or JPEG packed as the GPU reads it, for the tests
+// and to look at. WAY is bc7, bc5,
+// astc or astcn (a normal), or one of them with -slow. OUT gets the width
+// and the height (4 bytes each) and the blocks. With WAY mips-colour,
+// mips-normal, mips-number or mips-leaf (cut at one half) it gets the smaller
+// copies instead, unpacked: width, height and colours before each.
+import "image.resid";
+import "png.resid";
+import "jpeg.resid";
+import "astc.resid";
+import "blocks.resid";
+import "mips.resid";
+
+Result(Image, Str) picture(List(UInt(8)) b) { return if (png_is(b)) { png_read(b) } else { jpeg_read(b) }; }
+List(UInt(8)) four(Int v) { return [(UInt(8))(v & 255), (UInt(8))((v >> 8) & 255), (UInt(8))((v >> 16) & 255), 0]; }
+List(UInt(8)) file_of(Image m, List(UInt(8)) b) { return four(m.wide).concat(four(m.high)).concat(b); }
+
+List(UInt(8)) copies(List(Image) m, Int i, List(UInt(8)) o) { if (i >= m.len()) { return o; } return copies(m, i + 1, o.concat(four(m[i].wide)).concat(four(m[i].high)).concat(four(m[i].ways)).concat(m[i].px)); }
+List(UInt(8)) made(Str way, Bool slow, Packing p, Image m) {
+    if (!str_starts_with(way, "mips")) { return file_of(m, blocks_of(astc_tables(), m, p, slow)); }
+    Holds h = if (way == "mips-normal") { Normals } else { if (way == "mips-number") { Numbers } else { Colours } };
+    return copies(mips(light_tables(), m, h, if (way == "mips-leaf") { 0.5 } else { 0.0 }), 1, []);
+}
+
+@requires(args, filesystem, terminal)
+Int main() {
+    Str way = args.get(1);
+    Bool slow = str_ends_with(way, "-slow");
+    Packing p = if (str_starts_with(way, "bc5")) { Normal5 } else { if (str_starts_with(way, "astcn")) { NormalA } else { if (str_starts_with(way, "astc")) { ColourA } else { Colour7 } } };
+    Result(Image, Str) r = picture(filesystem.read_bytes_u8(args.get(2)));
+    Str why = match r { Err(e) => e, Ok(m) => if (filesystem.write_bytes(args.get(3), made(way, slow, p, m))) { "" } else { "cannot write" } };
+    if (why != "") { println(why); return 1; }
+    return 0;
+}

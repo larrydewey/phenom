@@ -11,7 +11,9 @@ rides over it, walking characters and saves work, and nothing is drawn.
   way, and can save and go on.
 - `bake/`: the baker, so far its readers: PNG, JPEG, Radiance HDR, glTF, Ogg
   Vorbis, TrueType and SVG icons. `bake/look.resid`
-  prints what they make of a file.
+  prints what they make of a file. It packs
+  textures for the GPU (BC7, BC5, ASTC) and makes their smaller copies;
+  `bake/pack.resid` does so for one picture.
 - `bench/world.resid`: what the engine's own parts of a tick cost.
 
 With Resid installed:

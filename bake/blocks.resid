@@ -1,0 +1,48 @@
+// A picture in blocks for the GPU: which packing, and the walk over it.
+import "fit.resid";
+import "image.resid";
+import "bc7.resid";
+import "astc.resid";
+
+/// How a texture is packed. Every one takes 16 bytes for 4 x 4 points.
+/// The first two are for PCs, the others for Android.
+pub type Packing = Colour7 | Normal5 | ColourA | NormalA;
+
+// One colour of the 16 points from (x, y); past the edge, the edge again.
+Vec(Float(32), 16) sixteen(List(UInt(8)) px, Int wide, Int high, Int ways, Int c, Int x, Int y) {
+    Int x0 = x * ways + c;
+    Int x1 = min(x + 1, wide - 1) * ways + c;
+    Int x2 = min(x + 2, wide - 1) * ways + c;
+    Int x3 = min(x + 3, wide - 1) * ways + c;
+    Int l = wide * ways;
+    Int y0 = y * l;
+    Int y1 = min(y + 1, high - 1) * l;
+    Int y2 = min(y + 2, high - 1) * l;
+    Int y3 = min(y + 3, high - 1) * l;
+    Vec(Float(32), 16) v = [(Float(32))px[y0 + x0], (Float(32))px[y0 + x1], (Float(32))px[y0 + x2], (Float(32))px[y0 + x3], (Float(32))px[y1 + x0], (Float(32))px[y1 + x1], (Float(32))px[y1 + x2], (Float(32))px[y1 + x3],
+                            (Float(32))px[y2 + x0], (Float(32))px[y2 + x1], (Float(32))px[y2 + x2], (Float(32))px[y2 + x3], (Float(32))px[y3 + x0], (Float(32))px[y3 + x1], (Float(32))px[y3 + x2], (Float(32))px[y3 + x3]];
+    return v;
+}
+ListBuf(UInt(8)) eight(ListBuf(UInt(8)) o, UInt(64) v, Int i) { if (i >= 8) { return o; } return eight(o.push((UInt(8))((v >> (i * 8)) & 255)), v, i + 1); }
+Packed block(Tables t, Image m, Packing p, Bool slow, Int x, Int y) {
+    Vec(Float(32), 16) r = sixteen(m.px, m.wide, m.high, m.ways, 0, x, y);
+    Vec(Float(32), 16) g = if (m.ways < 2) { r } else { sixteen(m.px, m.wide, m.high, m.ways, if (m.ways == 2) { 0 } else { 1 }, x, y) };
+    if (match p { Normal5 => true, _ => false }) { return bc5_block(r, g, slow); }
+    if (match p { NormalA => true, _ => false }) { return astc_normal(t, r, g, slow); }
+    Vec(Float(32), 16) b = if (m.ways < 3) { r } else { sixteen(m.px, m.wide, m.high, m.ways, 2, x, y) };
+    Vec(Float(32), 16) full = splat(255.0);
+    Vec(Float(32), 16) a = if (m.ways == 2 || m.ways == 4) { sixteen(m.px, m.wide, m.high, m.ways, m.ways - 1, x, y) } else { full };
+    if (match p { ColourA => true, _ => false }) { return astc_block(t, r, g, b, a, slow); }
+    return bc7_block(r, g, b, a, slow);
+}
+List(UInt(8)) row(Tables t, Image m, Packing p, Bool slow, Int x, Int y, ListBuf(UInt(8)) o) {
+    if (x >= m.wide) { return o.finish(); }
+    Packed b = block(t, m, p, slow, x, y);
+    return row(t, m, p, slow, x + 4, y, eight(eight(o, b.lo, 0), b.hi, 0));
+}
+List(UInt(8)) rows(Tables t, Image m, Packing p, Bool slow, Int y, List(UInt(8)) o) {
+    if (y >= m.high) { return o; }
+    return rows(t, m, p, slow, y + 4, o.concat(row(t, m, p, slow, 0, y, ListBuf())));
+}
+/// The whole picture's blocks, row after row from the top.
+pub List(UInt(8)) blocks_of(Tables t, Image m, Packing p, Bool slow) { return rows(t, m, p, slow, 0, []); }

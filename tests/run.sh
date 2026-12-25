@@ -67,6 +67,9 @@ if "$RESIDC" "$PWD/bake/look.resid" -o "$W/look" > "$W/log" 2>&1; then
     python3 -I tests/bake/same.py "$W/look" > "$W/log" 2>&1 && ok || { bad "a file is read otherwise"; head -c 3000 "$W/log"; }
     python3 -I tests/bake/fuzz.py "$W/look" 100 > "$W/log" 2>&1 && ok || { bad "a damaged file"; cat "$W/log"; }
 else bad "bake/look does not build"; tail -20 "$W/log"; fi
+if "$RESIDC" "$PWD/bake/pack.resid" -o "$W/pack" > "$W/log" 2>&1; then
+    python3 -I tests/bake/packs.py "$W/pack" > "$W/log" 2>&1 && ok || { bad "a picture packs otherwise"; cat "$W/log"; }
+else bad "bake/pack does not build"; tail -20 "$W/log"; fi
 
 # Where the compiler may copy a list or a record of the engine or the game
 # rather than write into it. A new line here is a column that something keeps
