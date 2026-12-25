@@ -1,0 +1,15 @@
+# A cottage whose door and rock know each other.
+[scene]
+version = 1
+
+[door]
+kind = "door"
+at = [1.0, 0.0, 2.0]
+turn = 0
+locked = true
+
+[rock]
+kind = "rock"
+at = [0.0, 0.5, 0.0]
+of = "tin"
+behind = "door"

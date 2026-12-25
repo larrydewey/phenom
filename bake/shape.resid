@@ -1,0 +1,285 @@
+// The record types a game declares for its data (DESIGN.md §13), read from its
+// source, so that the baker can hold files against them:
+//
+//     type Tier = Int where value >= 1 && value <= 8;    // a rule
+//     type OreRow = Int;                                 // the number of an Ore, written by its id
+//     type Kind = Arrow | Bolt;                          // written "arrow", "bolt"
+//     type Hit = HitArrow | Miss;                        // "arrow", "miss": the type's own name may stand in front
+//     type Ore = { Str id; Tier tier; };
+//     type Rows = { List(Ore) ores; };                   // ores.json
+//
+// Everything else in the file (imports, functions, tests) is passed over.
+
+/// One type: an other name for `of` with a `rule` or "" (kind 0), a record
+/// (1) or a choice (2). `parts` are its fields or choices, `types` what they
+/// hold, "" for a choice that holds nothing.
+pub type Decl = { Str name; Int kind; Str of; Str rule; List(Str) parts; List(Str) types; Int line; };
+
+type Bit = { Str s; Int end; Int line; };
+Bool wordy(Int c) { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95; }
+Int word_end(Str s, Int i) { if (i < str_len(s) && wordy(str_char_at(s, i))) { return word_end(s, i + 1); } return i; }
+Int line_end(Str s, Int i) { if (i >= str_len(s) || str_char_at(s, i) == 10) { return i; } return line_end(s, i + 1); }
+Int text_end(Str s, Int i) { if (i >= str_len(s)) { return i; } Int c = str_char_at(s, i); if (c == 34) { return i + 1; } return text_end(s, if (c == 92) { i + 2 } else { i + 1 }); }
+// The next word, number, text or sign; "" at the end.
+Bit bit(Str s, Int i, Int line) {
+    if (i >= str_len(s)) { return Bit { .s = "", .end = i, .line = line }; }
+    Int c = str_char_at(s, i);
+    if (c == 10) { return bit(s, i + 1, line + 1); }
+    if (c == 32 || c == 9 || c == 13) { return bit(s, i + 1, line); }
+    if (c == 47 && i + 1 < str_len(s) && str_char_at(s, i + 1) == 47) { return bit(s, line_end(s, i), line); }
+    Int two = if (i + 1 < str_len(s)) { c * 256 + str_char_at(s, i + 1) } else { 0 };
+    Bool pair = two == 9766 || two == 31868 || two == 15677 || two == 8509 || two == 15421 || two == 15933;   // && || == != <= >=
+    Int e = if (wordy(c)) { number_end(s, word_end(s, i), c) } else { if (c == 34) { text_end(s, i + 1) } else { if (pair) { i + 2 } else { i + 1 } } };
+    return Bit { .s = str_slice(s, i, min(e, str_len(s))), .end = e, .line = line };
+}
+Int number_end(Str s, Int e, Int c) { return if (c >= 48 && c <= 57 && e + 1 < str_len(s) && str_char_at(s, e) == 46) { word_end(s, e + 1) } else { e }; }
+List(Bit) bits(Str s, Int i, Int line, List(Bit) o) {
+    Bit b = bit(s, i, line);
+    if (b.s == "") { return o; }
+    return bits(s, b.end, b.line, o.concat([b]));
+}
+Str at(List(Bit) b, Int i) { return if (i < b.len()) { b[i].s } else { "" }; }
+Int line_at(List(Bit) b, Int i) { return if (b.len() == 0) { 1 } else { b[min(i, b.len() - 1)].line }; }
+Bool named(Str s) { if (s == "") { return false; } Int c = str_char_at(s, 0); return wordy(c) && !(c >= 48 && c <= 57); }
+
+type Typed = { Str t; Int end; };
+// A type from bit i on, written without blanks; "" for none.
+Typed typed(List(Bit) b, Int i) {
+    if (!named(at(b, i))) { return Typed { .t = "", .end = i }; }
+    if (at(b, i + 1) != "(") { return Typed { .t = at(b, i), .end = i + 1 }; }
+    return in_brackets(b, i + 2, at(b, i) + "(");
+}
+Typed in_brackets(List(Bit) b, Int i, Str o) {
+    Str n = at(b, i);
+    Bool number = n != "" && str_char_at(n, 0) >= 48 && str_char_at(n, 0) <= 57;
+    Typed a = if (number) { Typed { .t = n, .end = i + 1 } } else { typed(b, i) };
+    if (a.t == "") { return a; }
+    if (at(b, a.end) == ")") { return Typed { .t = o + a.t + ")", .end = a.end + 1 }; }
+    if (at(b, a.end) == ",") { return in_brackets(b, a.end + 1, o + a.t + ","); }
+    return Typed { .t = "", .end = a.end };
+}
+
+type Some_ = { List(Str) parts; List(Str) types; Int end; Str why; };
+Some_ fields_at(List(Bit) b, Int i, List(Str) p, List(Str) t) {
+    if (at(b, i) == "}") { return Some_ { .parts = p, .types = t, .end = i + 1, .why = "" }; }
+    Typed y = typed(b, i);
+    if (y.t == "" || !named(at(b, y.end)) || at(b, y.end + 1) != ";") { return Some_ { .parts = p, .types = t, .end = i, .why = "a field is written `Type name;`" }; }
+    return fields_at(b, y.end + 2, p.concat([at(b, y.end)]), t.concat([y.t]));
+}
+Some_ choices_at(List(Bit) b, Int i, List(Str) p, List(Str) t) {
+    Str n = at(b, i);
+    Typed y = if (at(b, i + 1) == "(") { typed(b, i + 2) } else { Typed { .t = "", .end = i } };
+    Int e = if (y.t == "") { i + 1 } else { y.end + 1 };
+    if (!named(n) || (at(b, i + 1) == "(" && (y.t == "" || at(b, y.end) != ")"))) { return Some_ { .parts = p, .types = t, .end = i, .why = "a choice is written `Name` or `Name(Type)`" }; }
+    List(Str) p1 = p.concat([n]);
+    List(Str) t1 = t.concat([y.t]);
+    if (at(b, e) == "|") { return choices_at(b, e + 1, p1, t1); }
+    return Some_ { .parts = p1, .types = t1, .end = e, .why = "" };
+}
+Bool a_choice(List(Bit) b, Int i) { Str s = at(b, i); if (s == "" || s == ";") { return false; } if (s == "|") { return true; } return a_choice(b, i + 1); }
+Str rest(List(Bit) b, Int i, Str stop, Str o) { if (i >= b.len() || b[i].s == stop) { return o; } return rest(b, i + 1, stop, if (o == "") { b[i].s } else { o + " " + b[i].s }); }
+Int sign_at(List(Bit) b, Int i, Str s) { if (i >= b.len() || b[i].s == s) { return i; } return sign_at(b, i + 1, s); }
+
+type Next = { Decl d; Int end; Str why; };
+Next one(List(Bit) b, Int i) {
+    Str name = at(b, i + 1);
+    Int line = line_at(b, i);
+    Decl none = Decl { .name = name, .kind = 0, .of = "", .rule = "", .parts = [], .types = [], .line = line };
+    if (!named(name) || at(b, i + 2) != "=") { return Next { .d = none, .end = i, .why = "a type is written `type Name = ...;`" }; }
+    if (at(b, i + 3) == "{") {
+        Some_ f = fields_at(b, i + 4, [], []);
+        return Next { .d = Decl { .name = name, .kind = 1, .of = "", .rule = "", .parts = f.parts, .types = f.types, .line = line }, .end = f.end, .why = f.why };
+    }
+    if (a_choice(b, i + 3) && at(b, i + 4) != "where" && at(b, i + 4) != "[") {
+        Some_ c = choices_at(b, i + 3, [], []);
+        return Next { .d = Decl { .name = name, .kind = 2, .of = "", .rule = "", .parts = c.parts, .types = c.types, .line = line }, .end = c.end, .why = c.why };
+    }
+    Typed y = typed(b, i + 3);
+    if (y.t == "") { return Next { .d = none, .end = i, .why = name + " is no type this baker reads" }; }
+    Str how = at(b, y.end);
+    Str stop = if (how == "[") { "]" } else { ";" };
+    Str rule = if (how == "where" || how == "[") { rest(b, y.end + 1, stop, "") } else { "" };
+    return Next { .d = Decl { .name = name, .kind = 0, .of = y.t, .rule = rule, .parts = [], .types = [], .line = line }, .end = sign_at(b, y.end, ";"), .why = "" };
+}
+
+type Decls = { List(Decl) all; Str why; };
+Decls each(Str file, List(Bit) b, Int i, Int deep, List(Decl) o) {
+    if (i >= b.len()) { return Decls { .all = o, .why = "" }; }
+    Str s = b[i].s;
+    if (deep > 0 || s != "type") { return each(file, b, i + 1, if (s == "{") { deep + 1 } else { if (s == "}") { deep - 1 } else { deep } }, o); }
+    Next n = one(b, i);
+    if (n.why != "") { return Decls { .all = o, .why = f"{file}:{line_at(b, n.end)}: {n.why}" }; }
+    if (decl_at(o, n.d.name, 0) >= 0) { return Decls { .all = o, .why = f"{file}:{n.d.line}: there are two {n.d.name}" }; }
+    return each(file, b, n.end, 0, o.concat([n.d]));
+}
+/// Where the type of this name is, or -1.
+pub Int decl_at(List(Decl) d, Str name, Int i) { if (i >= d.len()) { return -1; } if (d[i].name == name) { return i; } return decl_at(d, name, i + 1); }
+
+// ─── Types as text ─────────────────────────────────────────────────────
+
+Int bracket(Str t, Int i) { if (i >= str_len(t) || str_char_at(t, i) == 40) { return i; } return bracket(t, i + 1); }
+/// `List` of `List(Str)`; a type without brackets is its own.
+pub Str type_head(Str t) { return str_slice(t, 0, bracket(t, 0)); }
+/// `Str` of `List(Str)`, or "".
+pub Str type_in(Str t) { Int b = bracket(t, 0); return if (b >= str_len(t)) { "" } else { str_slice(t, b + 1, str_len(t) - 1) }; }
+/// Whether this is a number, and its size: a whole one 1, one with a point 2.
+pub Int type_number(Str t) {
+    Str h = type_head(t);
+    if (h == "Int" || h == "UInt") { return if (t == "Int" || among(["8", "16", "32"], type_in(t), 0)) { 1 } else { 0 }; }
+    return if (t == "Float" || t == "Float(32)") { 2 } else { 0 };
+}
+pub Bool among(List(Str) l, Str s, Int i) { if (i >= l.len()) { return false; } if (l[i] == s) { return true; } return among(l, s, i + 1); }
+
+/// The type whose row number `t` is: Ore for `OreRow`, or -1.
+pub Int row_of(List(Decl) d, Str t) {
+    Int i = decl_at(d, t, 0);
+    if (i < 0 || d[i].kind != 0 || d[i].of != "Int" || !str_ends_with(t, "Row")) { return -1; }
+    Int r = decl_at(d, str_slice(t, 0, str_len(t) - 3), 0);
+    return if (r >= 0 && d[r].kind == 1 && d[r].parts.len() > 0 && d[r].parts[0] == "id" && d[r].types[0] == "Str") { r } else { -1 };
+}
+/// Whether each choice is a row of another table: such a choice is written as
+/// the row's id alone.
+pub Bool only_rows(List(Decl) d, Decl c, Int i) { if (i >= c.types.len()) { return c.kind == 2 && i > 0; } if (row_of(d, c.types[i]) < 0) { return false; } return only_rows(d, c, i + 1); }
+
+// A type that names nothing, or "".
+Str unknown(List(Decl) d, Str t) {
+    if (t == "Str" || t == "Bool" || type_number(t) > 0) { return ""; }
+    Str h = type_head(t);
+    if (h != t) { return if ((h == "List" || h == "Option") && !str_contains(type_in(t), ",")) { unknown(d, type_in(t)) } else { t }; }
+    return if (decl_at(d, t, 0) >= 0) { "" } else { t };
+}
+Str unknown_in(List(Decl) d, List(Str) t, Int i) { if (i >= t.len()) { return ""; } Str u = if (t[i] == "") { "" } else { unknown(d, t[i]) }; if (u != "") { return u; } return unknown_in(d, t, i + 1); }
+Int twice(List(Str) p, Int i, Int k) { if (i >= p.len()) { return -1; } if (k >= i) { return twice(p, i + 1, 0); } if (p[k] == p[i]) { return i; } return twice(p, i, k + 1); }
+// Whether a value of `t` needs one of `d[me]` inside it, without a list, an
+// option or a choice between: no file could say it.
+Bool endless(List(Decl) d, Str t, Int me, Int deep) {
+    if (type_head(t) != t) { return false; }
+    Int i = decl_at(d, t, 0);
+    if (i < 0) { return false; }
+    if (deep > d.len()) { return true; }
+    if (d[i].kind == 0) { return endless(d, d[i].of, me, deep + 1); }
+    return d[i].kind == 1 && endless_in(d, d[i].types, 0, me, deep + 1);
+}
+Bool endless_in(List(Decl) d, List(Str) t, Int k, Int me, Int deep) { if (k >= t.len()) { return false; } if (endless(d, t[k], me, deep)) { return true; } return endless_in(d, t, k + 1, me, deep); }
+// A choice of d[i] that is another's too, or is written as one before it.
+Str clash(List(Decl) d, Int i, Int p, Int k) {
+    if (p >= d[i].parts.len()) { return ""; }
+    if (k < p && choice_said(d[i], k) == choice_said(d[i], p)) { return f"{d[i].name} has two choices written \"{choice_said(d[i], p)}\""; }
+    if (k >= p && k - p < i && d[k - p].kind == 2 && among(d[k - p].parts, d[i].parts[p], 0)) { return f"{d[i].parts[p]} is a choice of {d[k - p].name} too; call it {d[i].name}{d[i].parts[p]}, which is still written \"{said_as(d[i].parts[p])}\""; }
+    return if (k >= p + i) { clash(d, i, p + 1, 0) } else { clash(d, i, p, k + 1) };
+}
+Str unfit(Str file, List(Decl) d, Int i) {
+    if (i >= d.len()) { return ""; }
+    Str at_ = f"{file}:{d[i].line}: ";
+    Str u = if (d[i].kind == 0) { unknown(d, d[i].of) } else { unknown_in(d, d[i].types, 0) };
+    if (u != "") { return at_ + f"{d[i].name} has a {u}, which this baker does not know"; }
+    Int k = twice(d[i].parts, 0, 0);
+    if (k >= 0) { return at_ + f"{d[i].name} has two {d[i].parts[k]}"; }
+    Str c = if (d[i].kind == 2) { clash(d, i, 0, 0) } else { "" };
+    if (c != "") { return at_ + c; }
+    if (d[i].parts.len() > 250) { return at_ + f"{d[i].name} has more than 250 parts"; }
+    if (endless(d, d[i].name, i, 0)) { return at_ + f"a {d[i].name} holds itself"; }
+    if (d[i].kind == 0 && str_ends_with(d[i].name, "Row") && d[i].of == "Int" && row_of(d, d[i].name) < 0) { return at_ + f"{d[i].name} needs a record {str_slice(d[i].name, 0, str_len(d[i].name) - 3)} whose first field is `Str id`"; }
+    if (d[i].rule != "") {
+        Int n = base_number(d, d[i].of);
+        Truth y = rule_holds(d[i].rule, 0.0);
+        if (n == 0 || !y.known) { return at_ + f"the rule of {d[i].name} is not one this baker can hold a value against: write `value >= 1 && value <= 8` over a number"; }
+    }
+    return unfit(file, d, i + 1);
+}
+/// What kind of number a type is below its names.
+pub Int base_number(List(Decl) d, Str t) { Int i = decl_at(d, t, 0); if (i >= 0 && d[i].kind == 0) { return base_number(d, d[i].of); } return type_number(t); }
+
+/// The types in a file, or what is wrong with it.
+pub Result(List(Decl), Str) shapes_read(Str file, Str text) {
+    if (str_len(text) > 1048576) { return Err(f"{file}: it is longer than 1 MB"); }
+    Decls d = each(file, bits(text, 0, 1, []), 0, 0, []);
+    if (d.why != "") { return Err(d.why); }
+    Str w = unfit(file, d.all, 0);
+    return if (w != "") { Err(w) } else { Ok(d.all) };
+}
+
+// ─── Rules ─────────────────────────────────────────────────────────────
+
+type Truth = { Bool yes; Bool known; Int end; };
+/// Whether `v` keeps a rule: comparisons of `value` with numbers, joined by
+/// && and || as Resid reads them.
+pub Truth rule_holds(Str rule, Float v) {
+    List(Bit) b = bits(rule, 0, 1, []);
+    Truth t = any_of(b, 0, v, false);
+    return Truth { .yes = t.yes, .known = t.known && t.end == b.len(), .end = t.end };
+}
+Truth any_of(List(Bit) b, Int i, Float v, Bool was) {
+    Truth t = all_of(b, i, v, true);
+    Truth o = Truth { .yes = was || t.yes, .known = t.known, .end = t.end };
+    if (t.known && at(b, t.end) == "||") { return any_of(b, t.end + 1, v, o.yes); }
+    return o;
+}
+Truth all_of(List(Bit) b, Int i, Float v, Bool was) {
+    Truth t = compared(b, i, v);
+    Truth o = Truth { .yes = was && t.yes, .known = t.known, .end = t.end };
+    if (t.known && at(b, t.end) == "&&") { return all_of(b, t.end + 1, v, o.yes); }
+    return o;
+}
+type Side = { Float v; Bool known; Int end; };
+Side side(List(Bit) b, Int i, Float v) {
+    Str s = at(b, i);
+    if (s == "value") { return Side { .v = v, .known = true, .end = i + 1 }; }
+    if (s == "-") { Side n = side(b, i + 1, v); return Side { .v = 0.0 - n.v, .known = n.known, .end = n.end }; }
+    if (s == "" || str_char_at(s, 0) < 48 || str_char_at(s, 0) > 57) { return Side { .v = 0.0, .known = false, .end = i }; }
+    return Side { .v = str_parse_float(s), .known = true, .end = i + 1 };
+}
+Truth compared(List(Bit) b, Int i, Float v) {
+    if (at(b, i) == "(") { Truth t = any_of(b, i + 1, v, false); return Truth { .yes = t.yes, .known = t.known && at(b, t.end) == ")", .end = t.end + 1 }; }
+    Side l = side(b, i, v);
+    Str how = at(b, l.end);
+    Side r = side(b, l.end + 1, v);
+    Bool known = l.known && r.known && among(["<", "<=", ">", ">=", "==", "!="], how, 0);
+    Bool yes = if (how == "<") { l.v < r.v } else { if (how == "<=") { l.v <= r.v } else { if (how == ">") { l.v > r.v } else { if (how == ">=") { l.v >= r.v } else { if (how == "==") { l.v == r.v } else { l.v != r.v } } } } };
+    return Truth { .yes = yes, .known = known, .end = r.end };
+}
+
+/// How files write choice i of `d`: `two_handed` for `TwoHanded`, or for
+/// `GripTwoHanded` of a type Grip, as no two types of a program may have a
+/// choice of the same name.
+pub Str choice_said(Decl d, Int i) {
+    Str s = d.parts[i];
+    Int n = str_len(d.name);
+    Bool own = str_starts_with(s, d.name) && str_len(s) > n && str_char_at(s, n) >= 65 && str_char_at(s, n) <= 90;
+    return said_as(if (own) { str_slice(s, n, str_len(s)) } else { s });
+}
+/// `TwoHanded` with small letters: `two_handed`.
+pub Str said_as(Str s) { return snake(s, 0, ""); }
+Str snake(Str s, Int i, Str o) {
+    if (i >= str_len(s)) { return o; }
+    Int c = str_char_at(s, i);
+    return snake(s, i + 1, o + (if (c >= 65 && c <= 90) { (if (i > 0) { "_" } else { "" }) + str_from_code(c + 32) } else { str_slice(s, i, i + 1) }));
+}
+/// The types written one way, whatever blanks and remarks were between them.
+pub Str shapes_text(List(Decl) d, Int i, Str o) {
+    if (i >= d.len()) { return o; }
+    return shapes_text(d, i + 1, o + f"{d[i].kind} {d[i].name} {d[i].of} {d[i].rule}: " + pairs(d[i], 0, "") + "\n");
+}
+Str pairs(Decl d, Int i, Str o) { if (i >= d.parts.len()) { return o; } return pairs(d, i + 1, o + d.types[i] + " " + d.parts[i] + "; "); }
+
+Str tried(Str s) { return match shapes_read("f", s) { Err(e) => e, Ok(d) => shapes_text(d, 0, "") }; }
+test "types are read, and the rest is passed over" {
+    expect(tried("import \"a\"; // type No = 1;\npub type Tier = Int where value >= 1 && value <= 8;\nInt f() { return 1; }\ntype Share = Float(32)[value < 0.5];\ntype OreRow = Int;\ntype Ore = { Str id; List( Option(Tier) ) t; };\ntype K = A | B(Ore) ;"))
+        .toEqual("0 Tier Int value >= 1 && value <= 8: \n0 Share Float(32) value < 0.5: \n0 OreRow Int : \n1 Ore  : Str id; List(Option(Tier)) t; \n2 K  :  A; Ore B; \n");
+    expect(tried("type A = {\n Str a\n Str b; };")).toEqual("f:2: a field is written `Type name;`");
+    expect(tried("type A = { Bag a; };")).toEqual("f:1: A has a Bag, which this baker does not know");
+    expect(tried("type A = { B b; };\ntype B = { A a; };")).toEqual("f:1: a A holds itself");
+    expect(tried("type A = { List(A) a; Option(A) b; };")).toEqual("1 A  : List(A) a; Option(A) b; \n");
+    expect(tried("type GemRow = Int;")).toEqual("f:1: GemRow needs a record Gem whose first field is `Str id`");
+    expect(tried("type T = Int where even(value);")).toEqual("f:1: the rule of T is not one this baker can hold a value against: write `value >= 1 && value <= 8` over a number");
+    expect(tried("type Aa = One | Two;\ntype Bb = Three | Two;")).toEqual("f:2: Two is a choice of Aa too; call it BbTwo, which is still written \"two\"");
+    expect(tried("type Aa = One | AaOne;")).toEqual("f:1: Aa has two choices written \"one\"");
+    expect(tried("type A = Int; type A = Int;")).toEqual("f:1: there are two A");
+}
+test "rules" {
+    expect(rule_holds("value >= 1 && value <= 8 || value == -2", 8.0).yes).toBe(true);
+    expect(rule_holds("value >= 1 && value <= 8 || value == -2", 9.0).yes).toBe(false);
+    expect(rule_holds("value >= 1 && value <= 8 || value == -2", -2.0).yes).toBe(true);
+    expect(rule_holds("(value > 0.5 || value < 0) && value != 3", 3.0).yes).toBe(false);
+    expect(said_as("TwoHanded")).toEqual("two_handed");
+}

@@ -1,0 +1,64 @@
+// Data tables as the baker packs them (DESIGN.md §13). The game's records come
+// out of the bytes by functions the baker writes from the same types
+// (`bake reader`), which call these for the parts. Reading is total.
+import "save.resid";
+import "bytes.resid";
+
+/// A value read, and where the next one begins.
+type At(T) = { T v; Int at; };
+
+pub Str rows_cut() { return "the tables are cut"; }
+/// The whole number of `n` bytes at `at`.
+pub Result(At(Int), Str) row_int(List(UInt(8)) b, Int at, Int n) {
+    if (b.len() - at < n) { return Err(rows_cut()); }
+    return Ok(At { .v = signed(number(b, at, n), n), .at = at + n });
+}
+/// The same without a sign.
+pub Result(At(Int), Str) row_uint(List(UInt(8)) b, Int at, Int n) {
+    if (b.len() - at < n) { return Err(rows_cut()); }
+    return Ok(At { .v = number(b, at, n), .at = at + n });
+}
+pub Result(At(Float), Str) row_float(List(UInt(8)) b, Int at) {
+    At(Int) i = row_int(b, at, 8)?;
+    if (((i.v >> 52) & 2047) == 2047) { return Err("a number in the tables is none"); }
+    return Ok(At { .v = float8_of(i.v), .at = i.at });
+}
+pub Result(At(Float(32)), Str) row_float4(List(UInt(8)) b, Int at) {
+    At(Int) i = row_uint(b, at, 4)?;
+    if (!float_finite(i.v)) { return Err("a number in the tables is none"); }
+    return Ok(At { .v = float_of(i.v), .at = i.at });
+}
+/// A choice, below `n`: a Bool, an Option or a type's own.
+pub Result(At(Int), Str) row_choice(List(UInt(8)) b, Int at, Int n) {
+    At(Int) i = row_uint(b, at, 1)?;
+    return if (i.v >= n) { Err(f"choice {i.v} of {n} in the tables") } else { Ok(i) };
+}
+/// How many values a list has; each takes `least` bytes at least.
+pub Result(At(Int), Str) row_count(List(UInt(8)) b, Int at) {
+    At(Int) n = row_uint(b, at, 4)?;
+    return if (n.v > b.len() - n.at) { Err(rows_cut()) } else { Ok(n) };
+}
+pub Result(At(Str), Str) row_text(List(UInt(8)) b, Int at) {
+    At(Int) n = row_count(b, at)?;
+    return letters(b, n.at, n.at + n.v, StrBuf());
+}
+Result(At(Str), Str) letters(List(UInt(8)) b, Int i, Int stop, StrBuf o) {
+    if (i >= stop) { return Ok(At { .v = o.finish(), .at = i }); }
+    Letter g = letter_at(b, i);
+    if (g.n == 0 || g.c == 0 || i + g.n > stop) { Str _s = o.finish(); return Err("a text in the tables is none"); }
+    return letters(b, i + g.n, stop, o.push(str_from_code(g.c)));
+}
+
+/// The file around packed tables: `types` is the SHA-256 of the types they are of.
+pub List(UInt(8)) rows_bytes(List(UInt(8)) types, List(UInt(8)) b) { return save_bytes(save_bytes(save_int(save_start(3), "phenom tables", 1), "types", types), "rows", b).finish(); }
+/// What is in it, if it was packed for these types.
+pub Result(List(UInt(8)), Str) rows_open(List(UInt(8)) f, List(UInt(8)) types) {
+    GotInt v = load_int(load_start(f, 3), "phenom tables", 1, 1);
+    GotBytes t = load_bytes(v.r, "types", 32, 32);
+    GotBytes b = load_bytes(t.r, "rows", -1, 1073741824);
+    Str why = load_end(b.r);
+    return if (why != "") { Err(why) } else { if (!alike(t.v, types, 0)) { Err("the tables were baked for other types") } else { Ok(b.v) } };
+}
+Bool alike(List(UInt(8)) a, List(UInt(8)) b, Int i) { if (i >= a.len()) { return a.len() == b.len(); } if (i >= b.len() || a[i] != b[i]) { return false; } return alike(a, b, i + 1); }
+/// Row `v` of a table of `n`.
+pub Bool row_there(Int v, Int n) { return v >= 0 && v < n; }

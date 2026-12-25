@@ -93,6 +93,16 @@ if "$RESIDC" "$PWD/bake/bake.resid" -o "$W/bake" -depmap "$W/depmap" > "$W/log" 
     touch "$W/then"; "$W/bake" "$W/one" "$W/pc" > "$W/log" 2>&1; [ -z "$(find "$W/pc" -newer "$W/then" -type f ! -name names)" ] && ok || bad "the baker bakes again what it has"
     cp "$W"/android/????????????????* "$W/pc/"
     python3 -I tests/bake/packs_fuzz.py "$W/read" "$W/pc" 100 > "$W/log" 2>&1 && ok || { bad "a damaged pack"; cat "$W/log"; }
+    # Tables and scenes: the reader the baker writes is the one beside the
+    # types, and what the game reads is what the files say; then damaged packs
+    # and damaged files.
+    G=tests/bake/game; packed() { awk -F'[\t ]' -v f="$1" -v d="$W/game/" '$1 == f { print d $3 }' "$W/game/names"; }
+    "$W/bake" reader $G/data/rows.resid ../../../../engine | cmp - $G/data/rows_read.resid > "$W/log" 2>&1 && ok || { bad "the reader of tests/bake/game is not what the baker writes"; cat "$W/log"; }
+    "$W/bake" $G "$W/game" > "$W/log" 2>&1 && cmp tests/bake/game_names.txt "$W/game/names" >> "$W/log" 2>&1 && ok || { bad "tables or scenes: other bytes"; cat "$W/log"; }
+    if "$RESIDC" "$PWD/$G/show.resid" -o "$W/show" > "$W/log" 2>&1; then
+        "$W/show" $(packed data/rows.resid) $(packed scenes/houses/cottage.toml) $(packed scenes/vale.toml) 2>&1 | diff tests/bake/game.txt - > "$W/log" && ok || { bad "tables or scenes read otherwise"; cat "$W/log"; }
+        python3 -I tests/bake/game_fuzz.py "$W/bake" "$W/show" "$W/game" 300 > "$W/log" 2>&1 && ok || { bad "a damaged table or scene"; cat "$W/log"; }
+    else bad "$G/show does not build"; tail -20 "$W/log"; fi
 else bad "bake/bake or bake/read does not build"; tail -20 "$W/log"; fi
 
 # Where the compiler may copy a list or a record of the engine or the game

@@ -1,0 +1,138 @@
+// The functions that read a game's packed tables (engine/rows.resid), written
+// from its types:
+//
+//     Result(Rows, Str) rows_read(List(UInt(8)) file)
+//     Result(Scene, Str) scene_read(List(UInt(8)) file, Rows rows)
+//
+// They hold each number against its type's rule again, and each row number
+// against its table, so what they give is as good as what the baker took.
+import "shape.resid";
+import "sha256g.resid";
+
+// `List(Option(OreRow))` as part of a function's name.
+Str fn_of(Str t) { return "read_" + flat(t, 0, ""); }
+Str flat(Str t, Int i, Str o) { if (i >= str_len(t)) { return o; } Int c = str_char_at(t, i); return flat(t, i + 1, if (c == 40) { o + "_" } else { if (c == 41 || c == 44) { o } else { o + str_slice(t, i, i + 1) } }); }
+
+// What a value of `t` is read as. Resid takes a value for a type that is
+// another name only from a function that returns that type: `as_Tier(v)`.
+Str under(List(Decl) d, Str t) { Int i = decl_at(d, t, 0); return if (i >= 0 && d[i].kind == 0) { under(d, d[i].of) } else { t }; }
+Str named_as(List(Decl) d, Str t, Str v) { return if (under(d, t) == t) { v } else { f"as_{t}({v})" }; }
+Str sign_of(List(Decl) d, Str t) { return f"Result(At({under(d, t)}), Str) {fn_of(t)}(List(UInt(8)) b, Int at, Sizes n)"; }
+Str code_of(List(Decl) d, Str t) {
+    Str h = type_head(t);
+    // a type that can hold itself is read only so deep
+    Bool round = (h == "List" || h == "Option" || (h == t && decl_at(d, t, 0) >= 0 && d[decl_at(d, t, 0)].kind == 2)) && in_itself(d, t);
+    Str head = sign_of(d, t) + " {\n" + (if (round) { "    if (n.deep > 200) { return Err(\"the tables are nested too deep\"); }\n" } else { "" });
+    Str n = if (round) { "deeper(n)" } else { "n" };
+    if (h == "Option") {
+        Str in = type_in(t);
+        Str value = named_as(d, in, "x.v");
+        return head + f"    At(Int) c = row_choice(b, at, 2)?;\n    {t} none = None;\n    if (c.v == 0) \x7B return Ok(At \x7B .v = none, .at = c.at \x7D); \x7D\n    At({under(d, in)}) x = {fn_of(in)}(b, c.at, {n})?;\n    {t} some = Some({value});\n    return Ok(At \x7B .v = some, .at = x.at \x7D);\n\x7D\n";
+    }
+    if (h == "List") {
+        Str in = type_in(t);
+        Str value = named_as(d, in, "x.v");
+        return head + f"    At(Int) c = row_count(b, at)?;\n    return {fn_of(t)}_from(b, c.at, {n}, c.v, []);\n\x7D\n"
+            + f"Result(At({t}), Str) {fn_of(t)}_from(List(UInt(8)) b, Int at, Sizes n, Int left, {t} o) \x7B\n    if (left <= 0) \x7B return Ok(At \x7B .v = o, .at = at \x7D); \x7D\n    At({under(d, in)}) x = {fn_of(in)}(b, at, n)?;\n    return {fn_of(t)}_from(b, x.at, n, left - 1, o.concat([{value}]));\n\x7D\n";
+    }
+    if (t == "Str") { return head + "    return row_text(b, at);\n}\n"; }
+    if (t == "Bool") { return head + "    At(Int) c = row_choice(b, at, 2)?;\n    return Ok(At { .v = c.v == 1, .at = c.at });\n}\n"; }
+    if (t == "Int") { return head + "    return row_int(b, at, 8);\n}\n"; }
+    if (t == "Float") { return head + "    return row_float(b, at);\n}\n"; }
+    if (t == "Float(32)") { return head + "    return row_float4(b, at);\n}\n"; }
+    if (type_number(t) == 1) {
+        Str how = if (h == "UInt") { "row_uint" } else { "row_int" };
+        Int wide = if (type_in(t) == "8") { 1 } else { if (type_in(t) == "16") { 2 } else { 4 } };
+        return head + f"    At(Int) x = {how}(b, at, {wide})?;\n    return Ok(At \x7B .v = ({t})x.v, .at = x.at \x7D);\n\x7D\n";
+    }
+    Decl c = d[decl_at(d, t, 0)];
+    if (c.kind == 1) { return head + read_parts(d, c, 0, "at", "") + f"    {t} v = {t} \x7B " + set_parts(d, c, 0, "") + f" \x7D;\n    return Ok(At \x7B .v = v, .at = {last_at(c)} \x7D);\n\x7D\n"; }
+    if (c.kind == 2) { return head + f"    At(Int) c = row_choice(b, at, {c.parts.len()})?;\n" + choices(d, c, n, 0, "") + f"    return Err(\"a choice in the tables is none\");\n\x7D\n"; }
+    Str as = f"{t} as_{t}({under(d, t)} v) \x7B return v; \x7D\n";
+    Int row = row_of(d, t);
+    if (row >= 0) { return as + head + f"    At(Int) x = row_uint(b, at, 4)?;\n    if (!row_there(x.v, n.of_{d[row].name})) \x7B return Err(\"a row in the tables is none of its table\"); \x7D\n    return Ok(At \x7B .v = x.v, .at = x.at \x7D);\n\x7D\n"; }
+    Str body = f"    At({under(d, c.of)}) x = {fn_of(c.of)}(b, at, n)?;\n";
+    Str good = if (c.rule == "") { "" } else { f"    if (!rule_{t}(x.v)) \x7B return Err(\"a {t} in the tables breaks its rule\"); \x7D\n" };
+    Str rule = if (c.rule == "") { "" } else { f"Bool rule_{t}({c.of} value) \x7B return {c.rule}; \x7D\n" };
+    return as + rule + head + body + good + f"    return Ok(At \x7B .v = x.v, .at = x.at \x7D);\n\x7D\n";
+}
+Str read_parts(List(Decl) d, Decl c, Int i, Str at, Str o) { if (i >= c.parts.len()) { return o; } return read_parts(d, c, i + 1, f"v{i}.at", o + f"    At({under(d, c.types[i])}) v{i} = {fn_of(c.types[i])}(b, {at}, n)?;\n"); }
+Str set_parts(List(Decl) d, Decl c, Int i, Str o) { if (i >= c.parts.len()) { return o; } return set_parts(d, c, i + 1, o + (if (i > 0) { ", " } else { "" }) + f".{c.parts[i]} = " + named_as(d, c.types[i], f"v{i}.v")); }
+Str last_at(Decl c) { return if (c.parts.len() == 0) { "at" } else { f"v{c.parts.len() - 1}.at" }; }
+Str choices(List(Decl) d, Decl c, Str n, Int i, Str o) {
+    if (i >= c.parts.len()) { return o; }
+    Str value = named_as(d, c.types[i], "v.v");
+    Str one = if (c.types[i] == "") { f"    if (c.v == {i}) \x7B {c.name} x = {c.parts[i]}; return Ok(At \x7B .v = x, .at = c.at \x7D); \x7D\n" } else { f"    if (c.v == {i}) \x7B At({under(d, c.types[i])}) v = {fn_of(c.types[i])}(b, c.at, {n})?; {c.name} x = {c.parts[i]}({value}); return Ok(At \x7B .v = x, .at = v.at \x7D); \x7D\n" };
+    return choices(d, c, n, i + 1, o + one);
+}
+
+Bool in_itself(List(Decl) d, Str t) {
+    Int i = decl_at(d, t, 0);
+    List(Str) parts = if (i >= 0) { d[i].types } else { [type_in(t)] };
+    return among(each_of(d, parts, 0, []), t, 0);
+}
+// Every type `t` is made of, itself first.
+List(Str) all_of_(List(Decl) d, Str t, List(Str) o) {
+    if (t == "" || among(o, t, 0)) { return o; }
+    Str h = type_head(t);
+    // itself first, so that a type that holds lists of itself ends
+    List(Str) o1 = o.concat([t]);
+    if (h == "List" || h == "Option") { return all_of_(d, type_in(t), o1); }
+    Int i = decl_at(d, t, 0);
+    if (i < 0 || row_of(d, t) >= 0) { return o1; }
+    return if (d[i].kind == 0) { all_of_(d, d[i].of, o1) } else { each_of(d, d[i].types, 0, o1) };
+}
+List(Str) each_of(List(Decl) d, List(Str) t, Int i, List(Str) o) { if (i >= t.len()) { return o; } return each_of(d, t, i + 1, all_of_(d, t[i], o)); }
+Str codes(List(Decl) d, List(Str) t, Int i, Str o) { if (i >= t.len()) { return o; } return codes(d, t, i + 1, o + code_of(d, t[i])); }
+
+// How many rows each table has that some type is a row of, read ahead: the
+// tables come in the order of the outermost record, and a row may be of a
+// later one.
+List(Int) tables(List(Decl) d, List(Str) t, Int i, List(Int) o) { if (i >= t.len()) { return o; } Int r = row_of(d, t[i]); return tables(d, t, i + 1, if (r >= 0) { o.concat([r]) } else { o }); }
+Str size_fields(List(Decl) d, List(Int) r, Int i, Str o) { if (i >= r.len()) { return o; } return size_fields(d, r, i + 1, o + f" Int of_{d[r[i]].name};"); }
+Str size_same(List(Decl) d, List(Int) r, Int i, Str o) { if (i >= r.len()) { return o; } return size_same(d, r, i + 1, o + f", .of_{d[r[i]].name} = n.of_{d[r[i]].name}"); }
+Str size_sets(List(Decl) d, List(Int) all, List(Int) r, Int i, Str o) {
+    if (i >= all.len()) { return o; }
+    Int k = where(r, all[i], 0);
+    return size_sets(d, all, r, i + 1, o + f", .of_{d[all[i]].name} = " + (if (k < 0) { "0" } else { f"number(f, {k * 4}, 4)" }));
+}
+Int where(List(Int) l, Int v, Int i) { if (i >= l.len()) { return -1; } if (l[i] == v) { return i; } return where(l, v, i + 1); }
+/// Every type `top` is made of.
+pub List(Str) all_types(List(Decl) d, Str top) { return all_of_(d, top, []); }
+/// The tables whose sizes go before the packed ones, in this order: those
+/// that rows are of.
+pub List(Str) sized(List(Decl) d, Str top) { return names_of(d, tables(d, all_of_(d, top, []), 0, []), 0, []); }
+List(Str) names_of(List(Decl) d, List(Int) r, Int i, List(Str) o) { if (i >= r.len()) { return o; } return names_of(d, r, i + 1, o.concat([d[r[i]].name])); }
+
+Str bytes_of(List(UInt(8)) b, Int i, Str o) { if (i >= b.len()) { return o; } return bytes_of(b, i + 1, o + (if (i > 0) { ", " } else { "" }) + f"{(Int)b[i]}"); }
+List(UInt(8)) low(Str s, Int i, ListBuf(UInt(8)) o) { if (i >= str_len(s)) { return o.finish(); } return low(s, i + 1, o.push((UInt(8))(str_char_at(s, i) & 255))); }
+/// What the types are, in 32 bytes: a pack says which it was made for.
+pub List(UInt(8)) types_hash(List(Decl) d, Str top) { return sha256g(low(shapes_text(d, 0, top + "\n"), 0, ListBuf())); }
+
+/// The source of the reader for the records Rows and, if there is one, Scene
+/// of `types` (a file beside it).
+pub Str reader_of(List(Decl) d, Str types, Str engine) {
+    Bool scenes = decl_at(d, "Scene", 0) >= 0;
+    List(Str) t = if (scenes) { all_of_(d, "Scene", all_of_(d, "Rows", [])) } else { all_of_(d, "Rows", []) };
+    List(Int) r = tables(d, t, 0, []);
+    return f"// GENERATED from {types} by `bake reader`: do not change it by hand.\nimport \"{types}\";\nimport \"{engine}/rows.resid\";\nimport \"{engine}/bytes.resid\";\n\n// How many rows each table has that others name rows of.\ntype Sizes = " + size_fields(d, r, 0, "\x7B Int deep;") + " };\nSizes deeper(Sizes n) { return Sizes { .deep = n.deep + 1" + size_same(d, r, 0, "") + " }; }\n\n"
+        + top_reader(d, r, "Rows", "") + (if (scenes) { top_reader(d, r, "Scene", ", Rows rows") } else { "" }) + codes(d, t, 0, "");
+}
+Str top_reader(List(Decl) d, List(Int) all, Str top, Str with) {
+    List(Int) r = tables(d, all_of_(d, top, []), 0, []);
+    Str low = said_as(top);
+    return f"List(UInt(8)) {low}_hash() \x7B return [" + bytes_of(types_hash(d, top), 0, "") + "]; }\n"
+        + f"/// The {low} in this file, or why there are none.\npub Result({top}, Str) {low}_read(List(UInt(8)) file{with}) \x7B\n    List(UInt(8)) f = rows_open(file, {low}_hash())?;\n    if (f.len() < {r.len() * 4}) \x7B return Err(rows_cut()); \x7D\n"
+        + f"    At({top}) x = {fn_of(top)}(f, {r.len() * 4}, Sizes \x7B .deep = 0" + size_sets(d, all, r, 0, "") + " })?;\n    if (x.at != f.len()) { return Err(\"the tables go on after their end\"); }\n"
+        + table_checks(d, r, d[decl_at(d, top, 0)], 0, "") + "    return Ok(x.v);\n}\n\n";
+}
+// That the sizes were the tables' own; other tables may have grown since.
+Str table_checks(List(Decl) d, List(Int) r, Decl top, Int i, Str o) {
+    if (i >= r.len()) { return o; }
+    Str of = "List(" + d[r[i]].name + ")";
+    Int k = part_of(top.types, of, 0);
+    Decl rows = d[decl_at(d, "Rows", 0)];
+    Str long = if (k >= 0) { f"x.v.{top.parts[k]}.len() != " } else { f"rows.{rows.parts[max(0, part_of(rows.types, of, 0))]}.len() < " };
+    return table_checks(d, r, top, i + 1, o + f"    if ({long}number(f, {i * 4}, 4)) \x7B return Err(\"a table is not as long as it says\"); \x7D\n");
+}
+Int part_of(List(Str) p, Str s, Int i) { if (i >= p.len()) { return -1; } if (p[i] == s) { return i; } return part_of(p, s, i + 1); }

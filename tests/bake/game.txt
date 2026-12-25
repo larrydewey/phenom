@@ -1,0 +1,12 @@
+tin: Tin, tier 1, after none, red 200
+iron: Éisen "grau" 鉄 😀, tier 3, after tin, red 0
+ruby: luck 0.1, [1.5 deep frost - [ä []]]
+opal: luck 1, []
+-9007199254740992 true 3 [-128, 127] 4294967295 3 of gem ruby -7 of ore iron map.png
+scene 1
+  door door at 1 0 2 turn 0 to nowhere, locked
+  rock rock at 0 0.5 0 of tin behind door
+scene 2
+  door home/door at 12 1 -1 turn 90 to scenes/vale.toml
+  rock home/rock at 10 1.5 0 of tin behind home/door
+  rock boulder at -3.25 0 7 of iron behind nothing

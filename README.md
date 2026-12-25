@@ -12,7 +12,9 @@ rides over it, walking characters and saves work, and nothing is drawn.
 - `bake/`: the baker. It turns PNG, JPEG, Radiance HDR, glTF, Ogg Vorbis, TrueType
   and SVG icons into packs the game reads (`engine/looks.resid`,
   `engine/media.resid`), and bakes only what changed. A file whose licence no `credits.toml`
-  says is refused. Data tables and scenes are to come.
+  says is refused. A game's data tables (JSON) and scenes (TOML) are held
+  against its own record types, and `bake reader` writes the functions that read
+  them back.
 - `bench/world.resid`: what the engine's own parts of a tick cost.
 
 With Resid installed:

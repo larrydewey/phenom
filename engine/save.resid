@@ -94,6 +94,27 @@ pub Float(32) float_of(Int bits) {
     return (Float(32))(if (bits >= 2147483648) { a * -1.0 } else { a });
 }
 
+/// A finite Float's 64 bits, as the Int that has them.
+pub Int float8_bits(Float v) {
+    if (v == 0.0) { return if (1.0 / v < 0.0) { -9223372036854775807 - 1 } else { 0 }; }
+    Float a = if (v < 0.0) { 0.0 - v } else { v };
+    // below 2^-1022 it is a count of steps of 2^-1074
+    Scaled s = if (a >= 2.0) { more_down(a, 0) } else { if (a < 1.0) { up8(a, 0) } else { Scaled { .m = a, .e = 0 } } };
+    Int b = if (s.e < -1022) { (Int)(small8(s.m, -1022 - s.e) * 4503599627370496.0) } else { ((s.e + 1023) << 52) | (Int)((s.m - 1.0) * 4503599627370496.0) };
+    return if (v < 0.0) { b | (-9223372036854775807 - 1) } else { b };
+}
+Scaled more_down(Float a, Int e) { return if (a >= 18446744073709551616.0) { more_down(a / 18446744073709551616.0, e + 64) } else { if (a >= 2.0) { more_down(a / 2.0, e + 1) } else { Scaled { .m = a, .e = e } } }; }
+Scaled up8(Float a, Int e) { return if (a * 18446744073709551616.0 < 2.0) { up8(a * 18446744073709551616.0, e - 64) } else { if (a < 1.0) { up8(a * 2.0, e - 1) } else { Scaled { .m = a, .e = e } } }; }
+/// The Float with these 64 bits; the caller has made sure it is finite.
+pub Float float8_of(Int bits) {
+    Int e = (bits >> 52) & 2047;
+    Float m = (Float)(bits & 4503599627370495) / 4503599627370496.0;
+    Float a = if (e == 0) { small8(m, 1022) } else { if (e >= 1023) { large8(1.0 + m, e - 1023) } else { small8(1.0 + m, 1023 - e) } };
+    return if (bits < 0) { a * -1.0 } else { a };
+}
+Float small8(Float m, Int e) { return if (e >= 64) { small8(m / 18446744073709551616.0, e - 64) } else { if (e > 0) { small8(m / 2.0, e - 1) } else { m } }; }
+Float large8(Float m, Int e) { return if (e >= 64) { large8(m * 18446744073709551616.0, e - 64) } else { if (e > 0) { large8(m * 2.0, e - 1) } else { m } }; }
+
 /// Whether 32 bits are a finite float.
 pub Bool float_finite(Int bits) { return ((bits >> 23) & 255) != 255; }
 
@@ -222,7 +243,7 @@ pub GotBytes load_bytes(Reader r, Str name, Int n, Int most) {
 type Letter = { Int c; Int n; };
 Bool more_of(List(UInt(8)) b, Int i, Int n) { if (n <= 0) { return true; } if (i >= b.len() || (Int)b[i] >> 6 != 2) { return false; } return more_of(b, i + 1, n - 1); }
 Int six(List(UInt(8)) b, Int i, Int n, Int o) { if (n <= 0) { return o; } return six(b, i + 1, n - 1, o << 6 | ((Int)b[i] & 63)); }
-Letter letter_at(List(UInt(8)) b, Int i) {
+pub Letter letter_at(List(UInt(8)) b, Int i) {
     Int c = (Int)b[i];
     Letter none = Letter { .c = 0, .n = 0 };
     if (c < 128) { return Letter { .c = c, .n = 1 }; }

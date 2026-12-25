@@ -1,0 +1,336 @@
+// Scenes (DESIGN.md §21): TOML files with a table for each thing in them, held
+// against the record its `kind` names, and packed like data tables.
+//
+//     [smithy_door]                  type Scene = { Head scene; List(Door) door; };
+//     kind = "door"                  type Door = { Str id; Spot at; Float(32) turn; ...};
+//     at = [12.5, 0.0, -3.25]
+//     turn = 90
+//
+// The table's name is the thing's id. A list in Scene is of one kind; any other
+// field is a table of its own name that is no thing, as [scene]. A scene may
+// hold another:
+//
+//     [cottage]
+//     kind = "scene"
+//     from = "houses/vale_cottage"
+//     at = [40.0, 0.0, 8.0]          # moved there, turned about its own middle
+//     turn = 90
+//     [cottage.set.door]             # what differs in its "door"
+//     locked = true
+//
+// Its things are then called "cottage/door". Names written in a file are of
+// that file's scene.
+import "json.resid";
+import "note.resid";
+import "shape.resid";
+import "reader.resid";
+import "rows.resid";
+import "../engine/bytes.resid";
+import "../engine/save.resid";
+import "../engine/rows.resid";
+import "fmath.resid";
+
+/// A table that says something about a thing: its own, or a `set` from outside,
+/// and the scene its names are of.
+type Says = { Note t; Int n; Str scope; };
+/// Where the scene a thing is in was put.
+type Place = { Float x; Float y; Float z; Float turn; Bool moved; };
+/// A thing: its id, its kind (a field of Scene) and what is said of it, what
+/// counts first standing first and its own table last.
+type Thing = { Str id; Int kind; List(Says) says; Place put; };
+type Things = { List(Thing) all; List(Str) wrong; };
+/// What scenes are made with.
+type Making = { List(Decl) d; Decl top; List(Note) notes; Map(Str, Int) at; };
+
+Int most_things() { return 1000000; }
+
+/// What is wrong with the type Scene, or "".
+pub Str scene_unfit(Str file, List(Decl) d) {
+    Int s = decl_at(d, "Scene", 0);
+    if (s < 0) { return ""; }
+    if (d[s].kind != 1 || decl_at(d, "Rows", 0) < 0) { return f"{file}:{d[s].line}: Scene and Rows are records"; }
+    Decl rows = d[decl_at(d, "Rows", 0)];
+    Str two = two_tables(d, d[s], 0, 0);
+    Str none = no_table(d, all_types(d, "Scene"), d[s], rows.types, 0);
+    Str why = if (two != "") { f"it has two lists of {two}, so a {two}Row could be of either" } else { if (none != "") { f"neither it nor Rows has a list that {article(none)} is a row of" } else { kinds_unfit(d, d[s], rows, 0) } };
+    return if (why == "") { "" } else { f"{file}:{d[s].line}: Scene: {why}" };
+}
+Str kinds_unfit(List(Decl) d, Decl top, Decl rows, Int i) {
+    if (i >= top.parts.len()) { return ""; }
+    if (top.parts[i] == "scene" && type_head(top.types[i]) == "List") { return "`scene` is no kind of thing"; }
+    if (type_head(top.types[i]) != "List") { return kinds_unfit(d, top, rows, i + 1); }
+    Int k = decl_at(d, type_in(top.types[i]), 0);
+    if (k < 0 || d[k].kind != 1 || d[k].parts.len() == 0 || d[k].parts[0] != "id" || d[k].types[0] != "Str") { return f"{top.parts[i]} is a list of things, records whose first field is `Str id`"; }
+    if (part_at(rows.types, top.types[i], 0) >= 0) { return f"{type_in(top.types[i])} is in Rows too"; }
+    Int a = part_at(d[k].parts, "at", 0);
+    Int t = part_at(d[k].parts, "turn", 0);
+    if (a >= 0 && !three(d, d[k].types[a])) { return f"`at` of {d[k].name} is not a record of three numbers with a point"; }
+    if (t >= 0 && base_number(d, d[k].types[t]) != 2) { return f"`turn` of {d[k].name} is not a number with a point"; }
+    if (part_at(d[k].parts, "kind", 0) >= 0) { return f"{d[k].name} has a field `kind`, which says what a thing is"; }
+    return kinds_unfit(d, top, rows, i + 1);
+}
+Bool three(List(Decl) d, Str t) { Int i = decl_at(d, t, 0); return i >= 0 && d[i].kind == 1 && d[i].types.len() == 3 && type_number(d[i].types[0]) == 2 && type_number(d[i].types[1]) == 2 && type_number(d[i].types[2]) == 2; }
+
+// ─── Gathering ─────────────────────────────────────────────────────────
+
+/// What is said about field `f`: the first that says it, or none.
+type Found = { Int by; Int n; };
+Found said(List(Says) s, Str f, Int i) { if (i >= s.len()) { return Found { .by = -1, .n = -1 }; } Int n = json_get(s[i].t.j, s[i].n, f); if (n >= 0) { return Found { .by = i, .n = n }; } return said(s, f, i + 1); }
+
+Float point(Note t, Int n, Int i, List(Str) names) {
+    Int v = if (json_kind(t.j, n) == 1) { json_get(t.j, n, names[i]) } else { List(Int) l = json_items(t.j, n); if (i < l.len()) { l[i] } else { -1 } };
+    return json_float(t.j, v, 0.0);
+}
+// Turned about the y axis as glTF turns, and exact by quarters.
+type Turned = { Float c; Float s; };
+Turned turned(Float deg) {
+    Float d = whole_turn(deg);
+    return if (d == 0.0) { Turned { .c = 1.0, .s = 0.0 } } else { if (d == 90.0) { Turned { .c = 0.0, .s = 1.0 } } else { if (d == 180.0) { Turned { .c = -1.0, .s = 0.0 } } else { if (d == 270.0) { Turned { .c = 0.0, .s = -1.0 } } else { Turned { .c = fm_cos(d * 0.017453292519943295), .s = fm_sin(d * 0.017453292519943295) } } } } };
+}
+// From 0 up to 360.
+Float whole_turn(Float d) { if (!(d > -1000000000000000.0 && d < 1000000000000000.0)) { return 0.0; } Float r = d - (Float)(Int)(d / 360.0) * 360.0; return if (r < 0.0) { if (r + 360.0 >= 360.0) { 0.0 } else { r + 360.0 } } else { r }; }
+type Spot3 = { Float x; Float y; Float z; };
+Spot3 moved(Place p, Float x, Float y, Float z) { Turned t = turned(p.turn); return Spot3 { .x = p.x + x * t.c + z * t.s, .y = p.y + y, .z = p.z + z * t.c - x * t.s }; }
+
+/// The things of scene file `f`, called `scope` + their names; `over`: what
+/// outside says of them.
+Things things_in(Making m, Int f, Str scope, List(Says) over, Place put, Int deep, Things o) {
+    Note t = m.notes[f];
+    if (json_kind(t.j, 0) != 1) { return o; }
+    return each_thing(m, t, json_items(t.j, 0), 0, scope, over, put, deep, unknown_sets(m, t, over, 0, o));
+}
+Things unknown_sets(Making m, Note t, List(Says) over, Int i, Things o) { if (i >= over.len()) { return o; } return unknown_sets(m, t, over, i + 1, unknown_set(m, t, over[i], json_items(over[i].t.j, over[i].n), 0, o)); }
+Things unknown_set(Making m, Note t, Says s, List(Int) names, Int i, Things o) {
+    if (i >= names.len()) { return o; }
+    Str name = json_str(s.t.j, names[i]);
+    Int v = json_get(t.j, 0, name);
+    Str why = if (v < 0 || a_head(m.top, name)) { f"there is no \"{name}\" in {t.file}" } else { if (json_kind(s.t.j, names[i] + 1) != 1) { "a table should be here" } else { "" } };
+    return unknown_set(m, t, s, names, i + 1, if (why == "") { o } else { Things { .all = o.all, .wrong = wrong(o.wrong, s.t, names[i] + 1, why) } });
+}
+// Whether a table of this name is no thing.
+Bool a_head(Decl top, Str name) { Int i = part_at(top.parts, name, 0); return name == "scene" || (i >= 0 && type_head(top.types[i]) != "List"); }
+List(Says) about(List(Says) over, Str name, Int i, List(Says) o) { if (i >= over.len()) { return o; } Int n = json_get(over[i].t.j, over[i].n, name); return about(over, name, i + 1, if (json_kind(over[i].t.j, n) == 1) { o.concat([Says { .t = over[i].t, .n = n, .scope = over[i].scope }]) } else { o }); }
+Things each_thing(Making m, Note t, List(Int) names, Int i, Str scope, List(Says) over, Place put, Int deep, Things o) {
+    if (i >= names.len() || o.wrong.len() >= most_errors()) { return o; }
+    Str name = json_str(t.j, names[i]);
+    Int v = names[i] + 1;
+    if (a_head(m.top, name)) { return each_thing(m, t, names, i + 1, scope, over, put, deep, o); }
+    if (o.all.len() >= most_things()) { return Things { .all = o.all, .wrong = wrong(o.wrong, t, v, "there are more than 1,000,000 things") }; }
+    Str kind = json_str(t.j, json_get(t.j, v, "kind"));
+    Int k = part_at(m.top.parts, kind, 0);
+    List(Says) says = about(over, name, 0, []).concat([Says { .t = t, .n = v, .scope = scope }]);
+    Str why = if (str_contains(name, "/") || name == "") { "a name is not empty and has no `/`" } else { if (kind == "scene") { "" } else { if (kind == "") { "it has no `kind`" } else { if (k < 0 || type_head(m.top.types[k]) != "List") { f"there is no kind \"{kind}\"" } else { "" } } } };
+    Things o1 = if (why != "") { Things { .all = o.all, .wrong = wrong(o.wrong, t, v, why) } }
+        else { if (kind == "scene") { scene_in(m, t, v, says, scope + name + "/", put, deep, o) }
+        else { Things { .all = o.all.concat([Thing { .id = scope + name, .kind = k, .says = says, .put = put }]), .wrong = o.wrong } } };
+    return each_thing(m, t, names, i + 1, scope, over, put, deep, o1);
+}
+Things scene_in(Making m, Note t, Int v, List(Says) says, Str scope, Place put, Int deep, Things o) {
+    Int from = json_get(t.j, v, "from");
+    Int f = m.at.get(json_str(t.j, from)) else { -1 };
+    Found a = said(says, "at", 0);
+    Found u = said(says, "turn", 0);
+    List(Str) w1 = if (from < 0) { wrong(o.wrong, t, v, "it has no `from`") } else { if (f < 0) { wrong(o.wrong, t, from, f"there is no scene \"{json_str(t.j, from)}\"") } else { if (deep >= 8) { wrong(o.wrong, t, v, "scenes hold each other more than 8 deep") } else { o.wrong } } };
+    List(Str) w2 = scene_says(says, 0, w1);
+    if (w2.len() > o.wrong.len()) { return Things { .all = o.all, .wrong = w2 }; }
+    List(Str) xyz = ["x", "y", "z"];
+    Spot3 s = if (a.by < 0) { moved(put, 0.0, 0.0, 0.0) } else { moved(put, point(says[a.by].t, a.n, 0, xyz), point(says[a.by].t, a.n, 1, xyz), point(says[a.by].t, a.n, 2, xyz)) };
+    Float turn = put.turn + (if (u.by < 0) { 0.0 } else { json_float(says[u.by].t.j, u.n, 0.0) });
+    return things_in(m, f, scope, sets(says, 0, []), Place { .x = s.x, .y = s.y, .z = s.z, .turn = whole_turn(turn), .moved = true }, deep + 1, o);
+}
+List(Says) sets(List(Says) s, Int i, List(Says) o) { if (i >= s.len()) { return o; } Int n = json_get(s[i].t.j, s[i].n, "set"); return sets(s, i + 1, if (n >= 0) { o.concat([Says { .t = s[i].t, .n = n, .scope = s[i].scope }]) } else { o }); }
+Bool numbers(Json j, List(Int) v, Int i) { if (i >= v.len()) { return true; } Float f = json_float(j, v[i], 2000000000.0); if (!(f > -1000000000.0 && f < 1000000000.0)) { return false; } return numbers(j, v, i + 1); }
+// What may be said of a scene in a scene: kind and from only where it stands.
+List(Str) scene_says(List(Says) s, Int i, List(Str) o) { if (i >= s.len()) { return o; } return scene_says(s, i + 1, scene_said(s[i], json_items(s[i].t.j, s[i].n), 0, i + 1 == s.len(), o)); }
+List(Str) scene_said(Says s, List(Int) names, Int i, Bool own, List(Str) o) {
+    if (i >= names.len()) { return o; }
+    Str f = json_str(s.t.j, names[i]);
+    Int v = names[i] + 1;
+    List(Int) l = json_items(s.t.j, v);
+    Str why = if (f == "at") { if (json_kind(s.t.j, v) == 2 && l.len() == 3 && numbers(s.t.j, l, 0)) { "" } else { "three numbers should be here" } }
+        else { if (f == "turn") { if (numbers(s.t.j, [v], 0)) { "" } else { "a number should be here" } }
+        else { if (f == "set") { if (json_kind(s.t.j, v) == 1) { "" } else { "a table should be here" } }
+        else { if (own && (f == "kind" || f == "from")) { "" } else { "a scene in a scene has no `" + f + "`" } } } };
+    return scene_said(s, names, i + 1, own, if (why == "") { o } else { wrong(o, s.t, v, why) });
+}
+
+// ─── Holding and packing ───────────────────────────────────────────────
+
+Told as_in(Told w, Str scope) { return Told { .d = w.d, .ids = w.ids, .files = w.files, .local = w.local, .scope = scope }; }
+Map(Str, Int) thing_ids(Decl top, List(Thing) a, Int i, List(Int) n, Map(Str, Int) o) {
+    if (i >= a.len()) { return o; }
+    Int k = a[i].kind;
+    return thing_ids(top, a, i + 1, n.with(k, n[k] + 1), o.insert(id_key(type_in(top.types[k]), a[i].id), n[k]));
+}
+List(Str) held_things(Told w, Decl top, List(Thing) a, Int i, List(Str) o) {
+    if (i >= a.len() || o.len() >= most_errors()) { return o; }
+    Decl d = w.d[decl_at(w.d, type_in(top.types[a[i].kind]), 0)];
+    return held_things(w, top, a, i + 1, left_says(d, a[i].says, 0, held_thing(w, d, a[i], 1, o)));
+}
+List(Str) held_thing(Told w, Decl d, Thing a, Int f, List(Str) o) {
+    if (f >= d.parts.len()) { return o; }
+    Found v = said(a.says, d.parts[f], 0);
+    Says own = a.says[a.says.len() - 1];
+    if (v.by < 0) { return held_thing(w, d, a, f + 1, if (type_head(d.types[f]) == "Option") { o } else { wrong(o, own.t, own.n, f"it has no `{d.parts[f]}`") }); }
+    Says s = a.says[v.by];
+    List(Str) o1 = held(as_in(w, s.scope), s.t, d.types[f], v.n, o);
+    Str why = if (o1.len() == o.len() && a.put.moved && d.parts[f] == "turn") { turn_unfit(w.d, d.types[f], a.put.turn + json_float(s.t.j, v.n, 0.0)) } else { "" };
+    return held_thing(w, d, a, f + 1, if (why == "") { o1 } else { wrong(o1, s.t, v.n, why) });
+}
+Str turn_unfit(List(Decl) d, Str t, Float v) { Int i = decl_at(d, t, 0); if (i < 0) { return ""; } if (d[i].rule != "" && !rule_holds(d[i].rule, whole_turn(v)).yes) { return f"turned with its scene it is {whole_turn(v)}, which is no {t}: {d[i].rule}"; } return turn_unfit(d, d[i].of, v); }
+List(Str) left_says(Decl d, List(Says) s, Int i, List(Str) o) { if (i >= s.len()) { return o; } return left_says(d, s, i + 1, left_said(d, s[i], json_items(s[i].t.j, s[i].n), 0, i + 1 == s.len(), o)); }
+List(Str) left_said(Decl d, Says s, List(Int) names, Int i, Bool own, List(Str) o) {
+    if (i >= names.len()) { return o; }
+    Str f = json_str(s.t.j, names[i]);
+    return left_said(d, s, names, i + 1, own, if (part_at(d.parts, f, 0) >= 1 || (own && f == "kind")) { o } else { wrong(o, s.t, names[i] + 1, f"{article(d.name)} has no `{f}`") });
+}
+
+ListBuf(UInt(8)) one_float(ListBuf(UInt(8)) o, List(Decl) d, Str t, Float v) { Int i = decl_at(d, t, 0); if (i >= 0) { return one_float(o, d, d[i].of, v); } return if (t == "Float") { put(o, float8_bits(v), 8) } else { put(o, float_bits((Float(32))v), 4) }; }
+ListBuf(UInt(8)) packed_thing(Told w, Decl d, Thing a, Int f, ListBuf(UInt(8)) o) {
+    if (f >= d.parts.len()) { return o; }
+    if (f == 0) { return packed_thing(w, d, a, 1, texted(o, a.id)); }
+    Found v = said(a.says, d.parts[f], 0);
+    if (v.by < 0) { return packed_thing(w, d, a, f + 1, put(o, 0, 1)); }
+    Says s = a.says[v.by];
+    if (a.put.moved && d.parts[f] == "turn") { return packed_thing(w, d, a, f + 1, one_float(o, w.d, d.types[f], whole_turn(a.put.turn + json_float(s.t.j, v.n, 0.0)))); }
+    if (a.put.moved && d.parts[f] == "at") {
+        Decl r = w.d[decl_at(w.d, d.types[f], 0)];
+        Spot3 p = moved(a.put, point(s.t, v.n, 0, r.parts), point(s.t, v.n, 1, r.parts), point(s.t, v.n, 2, r.parts));
+        return packed_thing(w, d, a, f + 1, one_float(one_float(one_float(o, w.d, r.types[0], p.x), w.d, r.types[1], p.y), w.d, r.types[2], p.z));
+    }
+    return packed_thing(w, d, a, f + 1, packed(as_in(w, s.scope), s.t, d.types[f], v.n, o));
+}
+ListBuf(UInt(8)) packed_kind(Told w, Decl d, List(Thing) a, Int k, Int i, ListBuf(UInt(8)) o) { if (i >= a.len()) { return o; } return packed_kind(w, d, a, k, i + 1, if (a[i].kind == k) { packed_thing(w, d, a[i], 0, o) } else { o }); }
+Int of_kind(List(Thing) a, Int k, Int i, Int n) { if (i >= a.len()) { return n; } return of_kind(a, k, i + 1, if (a[i].kind == k) { n + 1 } else { n }); }
+ListBuf(UInt(8)) packed_scene(Told w, Decl top, Note t, List(Thing) a, Int f, ListBuf(UInt(8)) o) {
+    if (f >= top.parts.len()) { return o; }
+    if (type_head(top.types[f]) != "List") { return packed_scene(w, top, t, a, f + 1, packed(w, t, top.types[f], json_get(t.j, 0, top.parts[f]), o)); }
+    return packed_scene(w, top, t, a, f + 1, packed_kind(w, w.d[decl_at(w.d, type_in(top.types[f]), 0)], a, f, 0, put(o, of_kind(a, f, 0, 0), 4)));
+}
+List(Str) held_heads(Told w, Decl top, Note t, Int f, List(Str) o) {
+    if (f >= top.parts.len()) { return o; }
+    if (type_head(top.types[f]) == "List") { return held_heads(w, top, t, f + 1, o); }
+    Int v = json_get(t.j, 0, top.parts[f]);
+    return held_heads(w, top, t, f + 1, if (v < 0) { if (type_head(top.types[f]) == "Option") { o } else { wrong(o, t, 0, f"it has no [{top.parts[f]}]") } } else { held(w, t, top.types[f], v, o) });
+}
+ListBuf(UInt(8)) scene_sizes(List(Str) of, Decl top, List(Thing) a, List(Int) rows, Int i, ListBuf(UInt(8)) o) {
+    if (i >= of.len()) { return o; }
+    Int k = part_at(top.types, "List(" + of[i] + ")", 0);
+    return scene_sizes(of, top, a, rows, i + 1, put(o, if (k >= 0) { of_kind(a, k, 0, 0) } else { rows[i] }, 4));
+}
+// How many rows a table has, from its ids.
+List(Int) row_counts(List(Str) of, Map(Str, Int) ids, Int i, List(Int) o) { if (i >= of.len()) { return o; } return row_counts(of, ids, i + 1, o.concat([ids.get("\n" + of[i]) else { 0 }])); }
+
+List(Str) kinds_of(Decl top, Int i, List(Str) o) { if (i >= top.types.len()) { return o; } return kinds_of(top, i + 1, if (type_head(top.types[i]) == "List") { o.concat([type_in(top.types[i])]) } else { o }); }
+/// A scene's pack or what is wrong with it.
+pub type Scened = { List(UInt(8)) pack; List(Str) wrong; };
+/// Scene file `f` of `notes`, whose names, with and without endings, are in
+/// `at`; `ids`: where the rows of the tables are.
+pub Scened scene_made(List(Decl) d, List(Note) notes, Map(Str, Int) at, Int f, Map(Str, Int) ids, Assets files) {
+    Decl top = d[decl_at(d, "Scene", 0)];
+    Making m = Making { .d = d, .top = top, .notes = notes, .at = at };
+    List(Says) none = [];
+    Things a = things_in(m, f, "", none, Place { .x = 0.0, .y = 0.0, .z = 0.0, .turn = 0.0, .moved = false }, 0, Things { .all = [], .wrong = [] });
+    List(Int) zero = [];
+    Told w = Told { .d = d, .ids = thing_ids(top, a.all, 0, zero.grow(top.parts.len(), 0), ids), .files = files, .local = kinds_of(top, 0, []), .scope = "" };
+    List(Str) wrong = held_things(w, top, a.all, 0, held_heads(w, top, notes[f], 0, a.wrong));
+    if (wrong.len() > 0) { return Scened { .pack = [], .wrong = wrong }; }
+    List(Str) of = sized(d, "Scene");
+    return Scened { .pack = packed_scene(w, top, notes[f], a.all, 0, scene_sizes(of, top, a.all, row_counts(of, ids, 0, []), 0, ListBuf())).finish(), .wrong = [] };
+}
+
+// ─── A game's data: its tables and scenes ──────────────────────────────
+
+/// Packs with their names, one each, and what is wrong.
+pub type Data = { List(Str) names; List(List(UInt(8))) packs; List(Str) wrong; };
+type Notes = { List(Note) all; List(Str) wrong; };
+Notes notes_of(List(Str) files, List(List(UInt(8))) b, Int i, Notes o) {
+    if (i >= files.len()) { return o; }
+    Result(Note, Str) r = if (str_ends_with(files[i], ".json")) { json_note(files[i], b[i]) } else { toml_note(files[i], text_of(b[i], 0, StrBuf())) };
+    return notes_of(files, b, i + 1, match r { Err(e) => Notes { .all = o.all, .wrong = o.wrong.concat([e]) }, Ok(t) => Notes { .all = o.all.concat([t]), .wrong = o.wrong } });
+}
+// Bytes that are no letter come out as U+FFFD, which TOML then keeps in a text.
+Str text_of(List(UInt(8)) b, Int i, StrBuf o) { if (i >= b.len()) { return o.finish(); } Letter g = letter_at(b, i); return text_of(b, i + max(1, g.n), o.push(str_from_code(if (g.n == 0 || g.c == 0) { 65533 } else { g.c }))); }
+type Parts = { List(Part) all; List(Str) wrong; };
+Parts parts_of(Str dir, Decl rows, List(Note) n, Int i, Parts o) {
+    if (i >= rows.parts.len()) { return o; }
+    Int k = note_at(n, dir + rows.parts[i] + ".json", 0);
+    return parts_of(dir, rows, n, i + 1, if (k < 0) { Parts { .all = o.all, .wrong = o.wrong.concat([f"{dir}{rows.parts[i]}.json is not there, and Rows has a `{rows.parts[i]}`"]) } } else { Parts { .all = o.all.concat([Part { .t = n[k], .n = 0 }]), .wrong = o.wrong } });
+}
+Int note_at(List(Note) n, Str f, Int i) { if (i >= n.len()) { return -1; } if (n[i].file == f) { return i; } return note_at(n, f, i + 1); }
+List(Str) unnamed(Str dir, Decl rows, List(Str) files, Int i, List(Str) o) {
+    if (i >= files.len()) { return o; }
+    Bool known = !str_ends_with(files[i], ".json") || part_at(rows.parts, str_slice(files[i], str_len(dir), str_len(files[i]) - 5), 0) >= 0;
+    return unnamed(dir, rows, files, i + 1, if (known) { o } else { o.concat([f"{files[i]}: Rows has no such field"]) });
+}
+Bool all_there(List(Note) n, Decl rows, Str dir, Int i) { if (i >= rows.parts.len()) { return true; } if (note_at(n, dir + rows.parts[i] + ".json", 0) < 0) { return false; } return all_there(n, rows, dir, i + 1); }
+
+/// The tables and scenes of `types`, a file named `file`: `files` are its
+/// folder's .json files and all scenes, `b` what is in them; `assets`: what
+/// else is baked.
+pub Data data_made(Str file, List(UInt(8)) types, List(Str) files, List(List(UInt(8))) b, List(Str) assets) {
+    return match shapes_read(file, text_of(types, 0, StrBuf())) { Err(e) => data_wrong([e]), Ok(d) => data_of(file, d, files, b, assets) };
+}
+Data data_wrong(List(Str) w) { return Data { .names = [], .packs = [], .wrong = w }; }
+Data data_of(Str file, List(Decl) d, List(Str) files, List(List(UInt(8))) b, List(Str) assets) {
+    Int r = decl_at(d, "Rows", 0);
+    if (r < 0 || d[r].kind != 1) { return data_wrong([f"{file}: there is no record Rows"]); }
+    Str unfit = scene_unfit(file, d);
+    if (unfit != "") { return data_wrong([unfit]); }
+    Str dir = str_slice(file, 0, str_len(file) - str_len("rows.resid"));
+    Notes n = notes_of(files, b, 0, Notes { .all = [], .wrong = unnamed(dir, d[r], files, 0, []) });
+    Parts p = parts_of(dir, d[r], n.all, 0, Parts { .all = [], .wrong = [] });
+    List(Note) scenes = tomls(n.all, 0, []);
+    List(Str) no_kinds = if (scenes.len() > 0 && decl_at(d, "Scene", 0) < 0) { [f"{file}: there is no record Scene, and {scenes[0].file} is a scene"] } else { [] };
+    // a file that could not be read is told of already
+    List(Str) w = n.wrong.concat(if (n.wrong.len() > 0) { [] } else { p.wrong }).concat(no_kinds);
+    if (w.len() > 0) { return data_wrong(w); }
+    Assets known = assets_of(assets.concat(files));
+    Tables t = tables_made(d, p.all, known);
+    Data o = Data { .names = [file], .packs = [rows_bytes(types_hash(d, "Rows"), t.pack)], .wrong = t.wrong };
+    if (scenes.len() == 0) { return o; }
+    return clean(scenes_of(d, scenes, scene_names(scenes), 0, table_sizes(d[r], p.all, 0, t.ids), known, types_hash(d, "Scene"), o));
+}
+// With anything wrong no pack is good: the numbers of rows may be others.
+Data clean(Data o) { return if (o.wrong.len() > 0) { data_wrong(o.wrong) } else { o }; }
+List(Note) tomls(List(Note) n, Int i, List(Note) o) { if (i >= n.len()) { return o; } return tomls(n, i + 1, if (str_ends_with(n[i].file, ".toml")) { o.concat([n[i]]) } else { o }); }
+List(Str) files_of(List(Note) n, Int i, List(Str) o) { if (i >= n.len()) { return o; } return files_of(n, i + 1, o.concat([n[i].file])); }
+Map(Str, Int) scene_names(List(Note) n) { return assets_of(files_of(n, 0, [])).at; }
+// "\nOre" -> how many Ores there are.
+Map(Str, Int) table_sizes(Decl rows, List(Part) p, Int i, Map(Str, Int) o) { if (i >= p.len()) { return o; } return table_sizes(rows, p, i + 1, o.insert("\n" + type_in(rows.types[i]), json_items(p[i].t.j, p[i].n).len())); }
+Data scenes_of(List(Decl) d, List(Note) s, Map(Str, Int) at, Int i, Map(Str, Int) ids, Assets files, List(UInt(8)) types, Data o) {
+    if (i >= s.len()) { return o; }
+    Scened x = scene_made(d, s, at, i, ids, files);
+    return scenes_of(d, s, at, i + 1, ids, files, types, Data { .names = o.names.concat([s[i].file]), .packs = o.packs.concat([rows_bytes(types, x.pack)]), .wrong = o.wrong.concat(new_ones(o.wrong, x.wrong, 0, [])) });
+}
+// A fault in a scene that others hold is told once.
+List(Str) new_ones(List(Str) had, List(Str) w, Int i, List(Str) o) { if (i >= w.len()) { return o; } return new_ones(had, w, i + 1, if (among(had, w[i], 0) || among(o, w[i], 0)) { o } else { o.concat([w[i]]) }); }
+
+// ─── Tests ─────────────────────────────────────────────────────────────
+
+List(UInt(8)) b8(Str s, Int i, ListBuf(UInt(8)) o) { if (i >= str_len(s)) { return o.finish(); } return b8(s, i + 1, o.push((UInt(8))str_char_at(s, i))); }
+Str kinds() { return "type OreRow = Int; type Ore = { Str id; }; type Rows = { List(Ore) ores; };\ntype Spot = { Float(32) x; Float(32) y; Float(32) z; }; type DoorRow = Int; type Turn = Float(32) where value >= 0 && value < 360; type SceneAsset = Str;\ntype Door = { Str id; Spot at; Turn turn; Option(SceneAsset) to; };\ntype Bell = { Str id; Spot at; DoorRow over; OreRow of; };\ntype Head = { Int version; }; type Scene = { Head scene; List(Door) door; List(Bell) bell; };"; }
+List(Str) said_of(Str a, Str h) { Data d = data_made("d/rows.resid", b8(kinds(), 0, ListBuf()), ["d/ores.json", "s/a.toml", "s/h.toml"], [b8("[[\"tin\"], [\"iron\"]]", 0, ListBuf()), b8(a, 0, ListBuf()), b8(h, 0, ListBuf())], []); return if (d.wrong.len() > 0) { d.wrong } else { [f"{d.packs.len()}"] }; }
+Str house() { return "[scene]\nversion = 1\n[door]\nkind = \"door\"\nat = [1.0, 0, 2]\nturn = 0\n[bell]\nkind = \"bell\"\nat = [0, 2, 0]\nover = \"door\"\nof = \"iron\"\n"; }
+test "a scene holds against its kinds, and another's names are its own" {
+    expect(str_join(said_of("[scene]\nversion = 1\n[x]\nkind = \"scene\"\nfrom = \"s/h\"\nat = [10, 0, 0]\nturn = 90\n[x.set.door]\nto = \"s/a\"\n", house()), "|")).toEqual("3");
+    List(Str) w = said_of("[scene]\nversion = 1.5\n[x]\nkind = \"scene\"\nfrom = \"s/h\"\n[x.set.gate]\nto = \"a\"\n[x.set.door]\ncolour = 1\nturn = 400\n[y]\nkind = \"bell\"\nat = [0, 0]\nover = \"door\"\nof = \"gold\"\n[z]\nkind = \"dor\"\n[w]\nfrom = 1\n", house());
+    expect(w[0]).toEqual("s/a.toml:6: x.set.gate: there is no \"gate\" in s/h.toml");
+    expect(w[1]).toEqual("s/a.toml:16: z: there is no kind \"dor\"");
+    expect(w[2]).toEqual("s/a.toml:18: w: it has no `kind`");
+    expect(w[3]).toEqual("s/a.toml:2: scene.version: a whole number should be here");
+    expect(w[4]).toEqual("s/a.toml:10: x.set.door.turn: 400 is no Turn: value >= 0 && value < 360");
+    expect(w[5]).toEqual("s/a.toml:9: x.set.door.colour: a Door has no `colour`");
+    expect(w[6]).toEqual("s/a.toml:13: y.at: a Spot has 3 fields, not 2: x, y, z");
+    expect(w[7]).toEqual("s/a.toml:14: y.over: there is no Door \"door\"");
+    expect(w[8]).toEqual("s/a.toml:15: y.of: there is no Ore \"gold\"");
+    expect(w.len()).toBe(9);
+}
+test "a scene in itself is refused" {
+    expect(said_of("[scene]\nversion = 1\n[x]\nkind = \"scene\"\nfrom = \"s/a\"\n", house())[0]).toEqual("s/a.toml:3: x: scenes hold each other more than 8 deep");
+}
+test "places turn with their scene" {
+    Spot3 p = moved(Place { .x = 10.0, .y = 1.0, .z = 0.0, .turn = 90.0, .moved = true }, 1.0, 0.0, 2.0);
+    expect(p.x == 12.0 && p.y == 1.0 && p.z == -1.0).toBe(true);
+    expect(whole_turn(-90.0) == 270.0 && whole_turn(720.0) == 0.0).toBe(true);
+}

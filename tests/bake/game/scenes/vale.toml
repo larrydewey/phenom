@@ -1,0 +1,17 @@
+[scene]
+version = 2
+
+[home]
+kind = "scene"
+from = "scenes/houses/cottage"
+at = [10.0, 1.0, 0.0]
+turn = 90
+
+[home.set.door]
+locked = false
+leads_to = "scenes/vale"
+
+[boulder]
+kind = "rock"
+at = [-3.25, 0.0, 7.0]
+of = "iron"

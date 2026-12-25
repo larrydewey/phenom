@@ -1,0 +1,321 @@
+// GENERATED from rows.resid by `bake reader`: do not change it by hand.
+import "rows.resid";
+import "../../../../engine/rows.resid";
+import "../../../../engine/bytes.resid";
+
+// How many rows each table has that others name rows of.
+type Sizes = { Int deep; Int of_Ore; Int of_Gem; Int of_Door; };
+Sizes deeper(Sizes n) { return Sizes { .deep = n.deep + 1, .of_Ore = n.of_Ore, .of_Gem = n.of_Gem, .of_Door = n.of_Door }; }
+
+List(UInt(8)) rows_hash() { return [83, 80, 114, 140, 27, 63, 141, 28, 100, 117, 37, 154, 144, 161, 78, 58, 239, 110, 128, 252, 209, 67, 138, 175, 222, 18, 76, 124, 235, 177, 133, 248]; }
+/// The rows in this file, or why there are none.
+pub Result(Rows, Str) rows_read(List(UInt(8)) file) {
+    List(UInt(8)) f = rows_open(file, rows_hash())?;
+    if (f.len() < 8) { return Err(rows_cut()); }
+    At(Rows) x = read_Rows(f, 8, Sizes { .deep = 0, .of_Ore = number(f, 0, 4), .of_Gem = number(f, 4, 4), .of_Door = 0 })?;
+    if (x.at != f.len()) { return Err("the tables go on after their end"); }
+    if (x.v.ores.len() != number(f, 0, 4)) { return Err("a table is not as long as it says"); }
+    if (x.v.gems.len() != number(f, 4, 4)) { return Err("a table is not as long as it says"); }
+    return Ok(x.v);
+}
+
+List(UInt(8)) scene_hash() { return [151, 90, 80, 177, 42, 130, 83, 221, 223, 23, 207, 124, 146, 131, 70, 10, 223, 242, 148, 73, 226, 144, 232, 185, 17, 125, 126, 116, 235, 219, 225, 71]; }
+/// The scene in this file, or why there are none.
+pub Result(Scene, Str) scene_read(List(UInt(8)) file, Rows rows) {
+    List(UInt(8)) f = rows_open(file, scene_hash())?;
+    if (f.len() < 8) { return Err(rows_cut()); }
+    At(Scene) x = read_Scene(f, 8, Sizes { .deep = 0, .of_Ore = number(f, 0, 4), .of_Gem = 0, .of_Door = number(f, 4, 4) })?;
+    if (x.at != f.len()) { return Err("the tables go on after their end"); }
+    if (rows.ores.len() < number(f, 0, 4)) { return Err("a table is not as long as it says"); }
+    if (x.v.door.len() != number(f, 4, 4)) { return Err("a table is not as long as it says"); }
+    return Ok(x.v);
+}
+
+Result(At(Rows), Str) read_Rows(List(UInt(8)) b, Int at, Sizes n) {
+    At(List(Ore)) v0 = read_List_Ore(b, at, n)?;
+    At(List(Gem)) v1 = read_List_Gem(b, v0.at, n)?;
+    At(World) v2 = read_World(b, v1.at, n)?;
+    Rows v = Rows { .ores = v0.v, .gems = v1.v, .world = v2.v };
+    return Ok(At { .v = v, .at = v2.at });
+}
+Result(At(List(Ore)), Str) read_List_Ore(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_count(b, at)?;
+    return read_List_Ore_from(b, c.at, n, c.v, []);
+}
+Result(At(List(Ore)), Str) read_List_Ore_from(List(UInt(8)) b, Int at, Sizes n, Int left, List(Ore) o) {
+    if (left <= 0) { return Ok(At { .v = o, .at = at }); }
+    At(Ore) x = read_Ore(b, at, n)?;
+    return read_List_Ore_from(b, x.at, n, left - 1, o.concat([x.v]));
+}
+Result(At(Ore), Str) read_Ore(List(UInt(8)) b, Int at, Sizes n) {
+    At(Str) v0 = read_Str(b, at, n)?;
+    At(Str) v1 = read_Str(b, v0.at, n)?;
+    At(Int) v2 = read_Tier(b, v1.at, n)?;
+    At(Option(OreRow)) v3 = read_Option_OreRow(b, v2.at, n)?;
+    At(UInt(8)) v4 = read_UInt_8(b, v3.at, n)?;
+    Ore v = Ore { .id = v0.v, .name = v1.v, .tier = as_Tier(v2.v), .after = v3.v, .red = v4.v };
+    return Ok(At { .v = v, .at = v4.at });
+}
+Result(At(Str), Str) read_Str(List(UInt(8)) b, Int at, Sizes n) {
+    return row_text(b, at);
+}
+Tier as_Tier(Int v) { return v; }
+Bool rule_Tier(Int value) { return value >= 1 && value <= 3; }
+Result(At(Int), Str) read_Tier(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) x = read_Int(b, at, n)?;
+    if (!rule_Tier(x.v)) { return Err("a Tier in the tables breaks its rule"); }
+    return Ok(At { .v = x.v, .at = x.at });
+}
+Result(At(Int), Str) read_Int(List(UInt(8)) b, Int at, Sizes n) {
+    return row_int(b, at, 8);
+}
+Result(At(Option(OreRow)), Str) read_Option_OreRow(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_choice(b, at, 2)?;
+    Option(OreRow) none = None;
+    if (c.v == 0) { return Ok(At { .v = none, .at = c.at }); }
+    At(Int) x = read_OreRow(b, c.at, n)?;
+    Option(OreRow) some = Some(as_OreRow(x.v));
+    return Ok(At { .v = some, .at = x.at });
+}
+OreRow as_OreRow(Int v) { return v; }
+Result(At(Int), Str) read_OreRow(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) x = row_uint(b, at, 4)?;
+    if (!row_there(x.v, n.of_Ore)) { return Err("a row in the tables is none of its table"); }
+    return Ok(At { .v = x.v, .at = x.at });
+}
+Result(At(UInt(8)), Str) read_UInt_8(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) x = row_uint(b, at, 1)?;
+    return Ok(At { .v = (UInt(8))x.v, .at = x.at });
+}
+Result(At(List(Gem)), Str) read_List_Gem(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_count(b, at)?;
+    return read_List_Gem_from(b, c.at, n, c.v, []);
+}
+Result(At(List(Gem)), Str) read_List_Gem_from(List(UInt(8)) b, Int at, Sizes n, Int left, List(Gem) o) {
+    if (left <= 0) { return Ok(At { .v = o, .at = at }); }
+    At(Gem) x = read_Gem(b, at, n)?;
+    return read_List_Gem_from(b, x.at, n, left - 1, o.concat([x.v]));
+}
+Result(At(Gem), Str) read_Gem(List(UInt(8)) b, Int at, Sizes n) {
+    At(Str) v0 = read_Str(b, at, n)?;
+    At(Float) v1 = read_Share(b, v0.at, n)?;
+    At(List(Effect)) v2 = read_List_Effect(b, v1.at, n)?;
+    Gem v = Gem { .id = v0.v, .luck = as_Share(v1.v), .does = v2.v };
+    return Ok(At { .v = v, .at = v2.at });
+}
+Share as_Share(Float v) { return v; }
+Bool rule_Share(Float value) { return value >= 0 && value <= 1; }
+Result(At(Float), Str) read_Share(List(UInt(8)) b, Int at, Sizes n) {
+    At(Float) x = read_Float(b, at, n)?;
+    if (!rule_Share(x.v)) { return Err("a Share in the tables breaks its rule"); }
+    return Ok(At { .v = x.v, .at = x.at });
+}
+Result(At(Float), Str) read_Float(List(UInt(8)) b, Int at, Sizes n) {
+    return row_float(b, at);
+}
+Result(At(List(Effect)), Str) read_List_Effect(List(UInt(8)) b, Int at, Sizes n) {
+    if (n.deep > 200) { return Err("the tables are nested too deep"); }
+    At(Int) c = row_count(b, at)?;
+    return read_List_Effect_from(b, c.at, deeper(n), c.v, []);
+}
+Result(At(List(Effect)), Str) read_List_Effect_from(List(UInt(8)) b, Int at, Sizes n, Int left, List(Effect) o) {
+    if (left <= 0) { return Ok(At { .v = o, .at = at }); }
+    At(Effect) x = read_Effect(b, at, n)?;
+    return read_List_Effect_from(b, x.at, n, left - 1, o.concat([x.v]));
+}
+Result(At(Effect), Str) read_Effect(List(UInt(8)) b, Int at, Sizes n) {
+    if (n.deep > 200) { return Err("the tables are nested too deep"); }
+    At(Int) c = row_choice(b, at, 4)?;
+    if (c.v == 0) { Effect x = Nothing; return Ok(At { .v = x, .at = c.at }); }
+    if (c.v == 1) { At(Harm) v = read_Harm(b, c.at, deeper(n))?; Effect x = Harm(v.v); return Ok(At { .v = x, .at = v.at }); }
+    if (c.v == 2) { At(List(Effect)) v = read_List_Effect(b, c.at, deeper(n))?; Effect x = EffectBoth(v.v); return Ok(At { .v = x, .at = v.at }); }
+    if (c.v == 3) { At(Str) v = read_Str(b, c.at, deeper(n))?; Effect x = Says(v.v); return Ok(At { .v = x, .at = v.at }); }
+    return Err("a choice in the tables is none");
+}
+Result(At(Harm), Str) read_Harm(List(UInt(8)) b, Int at, Sizes n) {
+    At(Element) v0 = read_Element(b, at, n)?;
+    At(Float(32)) v1 = read_Float_32(b, v0.at, n)?;
+    Harm v = Harm { .of = v0.v, .much = v1.v };
+    return Ok(At { .v = v, .at = v1.at });
+}
+Result(At(Element), Str) read_Element(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_choice(b, at, 2)?;
+    if (c.v == 0) { Element x = Fire; return Ok(At { .v = x, .at = c.at }); }
+    if (c.v == 1) { Element x = DeepFrost; return Ok(At { .v = x, .at = c.at }); }
+    return Err("a choice in the tables is none");
+}
+Result(At(Float(32)), Str) read_Float_32(List(UInt(8)) b, Int at, Sizes n) {
+    return row_float4(b, at);
+}
+Result(At(World), Str) read_World(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) v0 = read_Int(b, at, n)?;
+    At(Bool) v1 = read_Bool(b, v0.at, n)?;
+    At(List(List(Int(8)))) v2 = read_List_List_Int_8(b, v1.at, n)?;
+    At(UInt(32)) v3 = read_UInt_32(b, v2.at, n)?;
+    At(List(Need)) v4 = read_List_Need(b, v3.at, n)?;
+    At(Option(PicAsset)) v5 = read_Option_PicAsset(b, v4.at, n)?;
+    World v = World { .seed = v0.v, .rains = v1.v, .grid = v2.v, .most = v3.v, .start = v4.v, .map = v5.v };
+    return Ok(At { .v = v, .at = v5.at });
+}
+Result(At(Bool), Str) read_Bool(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_choice(b, at, 2)?;
+    return Ok(At { .v = c.v == 1, .at = c.at });
+}
+Result(At(List(List(Int(8)))), Str) read_List_List_Int_8(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_count(b, at)?;
+    return read_List_List_Int_8_from(b, c.at, n, c.v, []);
+}
+Result(At(List(List(Int(8)))), Str) read_List_List_Int_8_from(List(UInt(8)) b, Int at, Sizes n, Int left, List(List(Int(8))) o) {
+    if (left <= 0) { return Ok(At { .v = o, .at = at }); }
+    At(List(Int(8))) x = read_List_Int_8(b, at, n)?;
+    return read_List_List_Int_8_from(b, x.at, n, left - 1, o.concat([x.v]));
+}
+Result(At(List(Int(8))), Str) read_List_Int_8(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_count(b, at)?;
+    return read_List_Int_8_from(b, c.at, n, c.v, []);
+}
+Result(At(List(Int(8))), Str) read_List_Int_8_from(List(UInt(8)) b, Int at, Sizes n, Int left, List(Int(8)) o) {
+    if (left <= 0) { return Ok(At { .v = o, .at = at }); }
+    At(Int(8)) x = read_Int_8(b, at, n)?;
+    return read_List_Int_8_from(b, x.at, n, left - 1, o.concat([x.v]));
+}
+Result(At(Int(8)), Str) read_Int_8(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) x = row_int(b, at, 1)?;
+    return Ok(At { .v = (Int(8))x.v, .at = x.at });
+}
+Result(At(UInt(32)), Str) read_UInt_32(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) x = row_uint(b, at, 4)?;
+    return Ok(At { .v = (UInt(32))x.v, .at = x.at });
+}
+Result(At(List(Need)), Str) read_List_Need(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_count(b, at)?;
+    return read_List_Need_from(b, c.at, n, c.v, []);
+}
+Result(At(List(Need)), Str) read_List_Need_from(List(UInt(8)) b, Int at, Sizes n, Int left, List(Need) o) {
+    if (left <= 0) { return Ok(At { .v = o, .at = at }); }
+    At(Need) x = read_Need(b, at, n)?;
+    return read_List_Need_from(b, x.at, n, left - 1, o.concat([x.v]));
+}
+Result(At(Need), Str) read_Need(List(UInt(8)) b, Int at, Sizes n) {
+    At(Any) v0 = read_Any(b, at, n)?;
+    At(Int(16)) v1 = read_Int_16(b, v0.at, n)?;
+    Need v = Need { .what = v0.v, .many = v1.v };
+    return Ok(At { .v = v, .at = v1.at });
+}
+Result(At(Any), Str) read_Any(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_choice(b, at, 2)?;
+    if (c.v == 0) { At(Int) v = read_OreRow(b, c.at, n)?; Any x = AnOre(as_OreRow(v.v)); return Ok(At { .v = x, .at = v.at }); }
+    if (c.v == 1) { At(Int) v = read_GemRow(b, c.at, n)?; Any x = AGem(as_GemRow(v.v)); return Ok(At { .v = x, .at = v.at }); }
+    return Err("a choice in the tables is none");
+}
+GemRow as_GemRow(Int v) { return v; }
+Result(At(Int), Str) read_GemRow(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) x = row_uint(b, at, 4)?;
+    if (!row_there(x.v, n.of_Gem)) { return Err("a row in the tables is none of its table"); }
+    return Ok(At { .v = x.v, .at = x.at });
+}
+Result(At(Int(16)), Str) read_Int_16(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) x = row_int(b, at, 2)?;
+    return Ok(At { .v = (Int(16))x.v, .at = x.at });
+}
+Result(At(Option(PicAsset)), Str) read_Option_PicAsset(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_choice(b, at, 2)?;
+    Option(PicAsset) none = None;
+    if (c.v == 0) { return Ok(At { .v = none, .at = c.at }); }
+    At(Str) x = read_PicAsset(b, c.at, n)?;
+    Option(PicAsset) some = Some(as_PicAsset(x.v));
+    return Ok(At { .v = some, .at = x.at });
+}
+PicAsset as_PicAsset(Str v) { return v; }
+Result(At(Str), Str) read_PicAsset(List(UInt(8)) b, Int at, Sizes n) {
+    At(Str) x = read_Str(b, at, n)?;
+    return Ok(At { .v = x.v, .at = x.at });
+}
+Result(At(Scene), Str) read_Scene(List(UInt(8)) b, Int at, Sizes n) {
+    At(Head) v0 = read_Head(b, at, n)?;
+    At(List(Door)) v1 = read_List_Door(b, v0.at, n)?;
+    At(List(Rock)) v2 = read_List_Rock(b, v1.at, n)?;
+    Scene v = Scene { .scene = v0.v, .door = v1.v, .rock = v2.v };
+    return Ok(At { .v = v, .at = v2.at });
+}
+Result(At(Head), Str) read_Head(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) v0 = read_Int(b, at, n)?;
+    Head v = Head { .version = v0.v };
+    return Ok(At { .v = v, .at = v0.at });
+}
+Result(At(List(Door)), Str) read_List_Door(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_count(b, at)?;
+    return read_List_Door_from(b, c.at, n, c.v, []);
+}
+Result(At(List(Door)), Str) read_List_Door_from(List(UInt(8)) b, Int at, Sizes n, Int left, List(Door) o) {
+    if (left <= 0) { return Ok(At { .v = o, .at = at }); }
+    At(Door) x = read_Door(b, at, n)?;
+    return read_List_Door_from(b, x.at, n, left - 1, o.concat([x.v]));
+}
+Result(At(Door), Str) read_Door(List(UInt(8)) b, Int at, Sizes n) {
+    At(Str) v0 = read_Str(b, at, n)?;
+    At(Spot) v1 = read_Spot(b, v0.at, n)?;
+    At(Float(32)) v2 = read_Turn(b, v1.at, n)?;
+    At(Option(SceneAsset)) v3 = read_Option_SceneAsset(b, v2.at, n)?;
+    At(Bool) v4 = read_Bool(b, v3.at, n)?;
+    Door v = Door { .id = v0.v, .at = v1.v, .turn = as_Turn(v2.v), .leads_to = v3.v, .locked = v4.v };
+    return Ok(At { .v = v, .at = v4.at });
+}
+Result(At(Spot), Str) read_Spot(List(UInt(8)) b, Int at, Sizes n) {
+    At(Float(32)) v0 = read_Float_32(b, at, n)?;
+    At(Float(32)) v1 = read_Float_32(b, v0.at, n)?;
+    At(Float(32)) v2 = read_Float_32(b, v1.at, n)?;
+    Spot v = Spot { .x = v0.v, .y = v1.v, .z = v2.v };
+    return Ok(At { .v = v, .at = v2.at });
+}
+Turn as_Turn(Float(32) v) { return v; }
+Bool rule_Turn(Float(32) value) { return value >= 0 && value < 360; }
+Result(At(Float(32)), Str) read_Turn(List(UInt(8)) b, Int at, Sizes n) {
+    At(Float(32)) x = read_Float_32(b, at, n)?;
+    if (!rule_Turn(x.v)) { return Err("a Turn in the tables breaks its rule"); }
+    return Ok(At { .v = x.v, .at = x.at });
+}
+Result(At(Option(SceneAsset)), Str) read_Option_SceneAsset(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_choice(b, at, 2)?;
+    Option(SceneAsset) none = None;
+    if (c.v == 0) { return Ok(At { .v = none, .at = c.at }); }
+    At(Str) x = read_SceneAsset(b, c.at, n)?;
+    Option(SceneAsset) some = Some(as_SceneAsset(x.v));
+    return Ok(At { .v = some, .at = x.at });
+}
+SceneAsset as_SceneAsset(Str v) { return v; }
+Result(At(Str), Str) read_SceneAsset(List(UInt(8)) b, Int at, Sizes n) {
+    At(Str) x = read_Str(b, at, n)?;
+    return Ok(At { .v = x.v, .at = x.at });
+}
+Result(At(List(Rock)), Str) read_List_Rock(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_count(b, at)?;
+    return read_List_Rock_from(b, c.at, n, c.v, []);
+}
+Result(At(List(Rock)), Str) read_List_Rock_from(List(UInt(8)) b, Int at, Sizes n, Int left, List(Rock) o) {
+    if (left <= 0) { return Ok(At { .v = o, .at = at }); }
+    At(Rock) x = read_Rock(b, at, n)?;
+    return read_List_Rock_from(b, x.at, n, left - 1, o.concat([x.v]));
+}
+Result(At(Rock), Str) read_Rock(List(UInt(8)) b, Int at, Sizes n) {
+    At(Str) v0 = read_Str(b, at, n)?;
+    At(Spot) v1 = read_Spot(b, v0.at, n)?;
+    At(Int) v2 = read_OreRow(b, v1.at, n)?;
+    At(Option(DoorRow)) v3 = read_Option_DoorRow(b, v2.at, n)?;
+    Rock v = Rock { .id = v0.v, .at = v1.v, .of = as_OreRow(v2.v), .behind = v3.v };
+    return Ok(At { .v = v, .at = v3.at });
+}
+Result(At(Option(DoorRow)), Str) read_Option_DoorRow(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) c = row_choice(b, at, 2)?;
+    Option(DoorRow) none = None;
+    if (c.v == 0) { return Ok(At { .v = none, .at = c.at }); }
+    At(Int) x = read_DoorRow(b, c.at, n)?;
+    Option(DoorRow) some = Some(as_DoorRow(x.v));
+    return Ok(At { .v = some, .at = x.at });
+}
+DoorRow as_DoorRow(Int v) { return v; }
+Result(At(Int), Str) read_DoorRow(List(UInt(8)) b, Int at, Sizes n) {
+    At(Int) x = row_uint(b, at, 4)?;
+    if (!row_there(x.v, n.of_Door)) { return Err("a row in the tables is none of its table"); }
+    return Ok(At { .v = x.v, .at = x.at });
+}

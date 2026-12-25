@@ -329,7 +329,7 @@ file, so none of these decoders ship in it.
 
 - **Reads:** glTF 2.0 and GLB with the nine extensions Veilmark uses, PNG,
   JPEG, Radiance HDR, Ogg Vorbis, TrueType, the filled shapes of SVG that icons
-  are made of, Phenom scenes and data tables. All
+  are made of, scenes and data tables. All
   decoders are Resid, total, and fuzzed. No FBX: Veilmark has none, and Blender
   writes glTF.
 - **Each file is decoded in a region with no grants.** A hostile model can at
@@ -364,14 +364,36 @@ file, so none of these decoders ship in it.
 
 ## 13. Data tables
 
-Items, spells, quests, dialogue: rows in text files, checked against a Resid
+Items, spells, quests, dialogue: rows in JSON files, checked against a Resid
 record type.
 
-- The record is the schema. A wrong field, a missing reference or a number out
-  of range is a baker error with file and line.
-- References are written by name (`"iron_sword"`) and resolved to row numbers
-  when baked. A name that points nowhere fails the bake.
-- The game loads one packed table, not JSON.
+- **The record is the schema.** A game's data folder has a file `rows.resid`
+  with its types. The record `Rows` in it names the tables: `List(Ore) ores` is
+  `ores.json` beside it. The baker reads the types, so it needs nothing of the
+  game's own.
+
+  ```resid
+  pub type Tier = Int where value >= 1 && value <= 8;
+  pub type OreRow = Int;
+  pub type IconAsset = Str;
+  pub type Ore = { Str id; Str name; Tier tier; Option(OreRow) needs; IconAsset icon; };
+  pub type Rows = { List(Ore) ores; };
+  ```
+
+- **A wrong field, a missing one, a missing reference or a number out of range
+  is an error** with file, line and the way to the value:
+  `data/ores.json:3: iron.tier: 9 is no Tier: value >= 1 && value <= 8`. Nothing
+  is packed then.
+- **References** are of a type named for the record, `OreRow`, written by id
+  (`"iron"`) and baked to row numbers. `...Asset` is a file that is baked too.
+- **Choices** are written in small letters, `"deep_frost"`, and with what they
+  hold as `{"harm": {...}}`. No two types of a Resid program may have a choice
+  of the same name, so one may start with its type's: `EffectHarm`.
+- **People write less.** A record may be a list of its fields in order; a list of
+  records an object by id; a list of one thing the thing alone.
+- **The game loads one packed file, not JSON.** `bake reader` writes the
+  functions that read it from the same types. They check each number against its
+  rule again, and each row number against its table.
 - Mods add and change rows through the same checks (§20).
 
 ## 14. Drawing
@@ -577,7 +599,7 @@ translations.
 Code first, with scenes as text (settled), and a visual editor later that reads
 and writes the same files.
 
-**Proposal: TOML**, with one table for each entity, read by `resid-toml`.
+**TOML** (settled), with one table for each entity, read by `resid-toml`.
 
 ```toml
 [scene]
@@ -600,14 +622,17 @@ at = [14.0, 0.0, -1.5]
 - **The table's name is the entity's permanent name.** Saves and other scenes
   refer to it, and TOML itself refuses two of the same.
 - **Fields are checked** against the Resid record for that `kind`; unknown ones
-  are errors with a line number.
-- **Reuse:** `kind = "scene"`, with `from = "houses/vale_cottage"` and an
-  `[name.set]` table for the few things that differ.
-- **One way to print it.** `phenom fmt` orders fields by the record, numbers to
-  the millimetre. An editor that changes one thing changes one line, so two
-  people's work merges.
-- **Large scatterings** (grass, 46 small ruins) are rules with a seed, not
-  thousands of tables.
+  are errors with a line number. The record `Scene` in `rows.resid` (§13) names
+  the kinds: `List(Door) door`. What is no list is a table of its own, as
+  `Head scene`. Things refer to each other (`DoorRow`) and to rows by id.
+- **Reuse:** `kind = "scene"`, with `from = "houses/vale_cottage"`, `at` and
+  `turn`, and `[name.set.door]` for the few things that differ in its `door`. Its
+  things are then called `name/door`, and their `at` and `turn` move along.
+- **Later: one way to print it.** `phenom fmt` orders fields by the record,
+  numbers to the millimetre. An editor that changes one thing changes one line,
+  so two people's work merges.
+- **Later: large scatterings** (grass, 46 small ruins) are rules with a seed, not
+  thousands of tables. A rule is a kind like any other to the baker.
 - **Units:** metres, degrees, y up, facing -z, as glTF and Godot do.
 
 ### 21.1 What Resid still needs
@@ -673,8 +698,7 @@ Decided by the owner on 2026-12-23:
 Still open, with this document's proposal:
 
 1. **Sector positions** (§6), rather than one 64-bit float each.
-2. **TOML scenes** (§21), rather than a format of our own.
-3. **Hafen.** What a program gets there for graphics, sound and input is not
+2. **Hafen.** What a program gets there for graphics, sound and input is not
    known here. It decides whether Hafen can come before a Resid GPU driver.
 
 ## 24. What could sink it
@@ -711,7 +735,18 @@ Haven are refused, rightly: each names a picture that is not in the project.
 - The same bytes on x86 and on ARM under emulation, for a PC and for Android.
 - Tangents a file lacks are made here, not by MikkTSpace, which many bakers of
   normal maps use: a seam may show where a map was baked for that. Not looked at.
-- **Not built yet:** data tables and scenes (§13, §21).
+- **Not built yet:** `phenom fmt` and scatterings (§21).
+
+**Data tables, 2026-12-25.** All 41 of Veilmark's, 1.4 MB of JSON, held against
+208 types drawn from them. They bake in 0.2 s into 773 KB, and a program that
+does nothing but read them is done in 27 ms. All 46,186 values are what Python
+reads in the JSON.
+
+- One field must change: a sound's `loop` is sometimes `true` and sometimes a
+  number of seconds.
+- The types were drawn from the files by a script, so they are looser than those
+  one would write: no reference between tables was checked.
+- The reader for them is 3,500 lines and takes the compiler 16 s.
 
 **Clusters, 2026-12-25.** All 233 of Veilmark's models, 4.88 million triangles,
 became 124,902 clusters in 237 s of one thread on the same machine, still busy;

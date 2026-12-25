@@ -55,3 +55,13 @@ test "a file with any byte changed or cut anywhere is refused" {
     expect(match load_file(f) { Ok(b) => read(b), Err(e) => e }).toEqual(read(body()));
     expect(whole(f, 0, 0)).toEqual(0);
 }
+Bool back8(Float v) { return float8_of(float8_bits(v)) == v; }
+test "Floats of 64 bits keep every bit" {
+    expect(float8_bits(1.0)).toBe(4607182418800017408);
+    expect(float8_bits(-0.1)).toBe(-4631501856787818086);
+    expect(float8_bits(str_parse_float("5e-324"))).toBe(1);
+    expect(float8_bits(str_parse_float("1.7976931348623157e308"))).toBe(9218868437227405311);
+    expect(float8_bits(str_parse_float("2.2250738585072014e-308"))).toBe(4503599627370496);
+    expect(float8_bits(str_parse_float("2.225073858507201e-308"))).toBe(4503599627370495);
+    expect(back8(str_parse_float("5e-324")) && back8(str_parse_float("1.7976931348623157e308")) && back8(str_parse_float("2.225073858507201e-308")) && back8(-123.456) && back8(str_parse_float("3.3e-200")) && back8(1.0 / 3.0)).toBe(true);
+}
