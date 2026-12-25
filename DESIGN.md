@@ -349,6 +349,13 @@ file, so none of these decoders ship in it.
 - **Smaller copies** are averaged as light, normals as arrows, and the cover of
   leaves is raised so that they do not thin out far away.
 - **Vorbis files** are checked and repacked, not encoded again.
+- **A model** is one file of columns the GPU can read as they are. Places are
+  three numbers of 16 bits on a grid as fine as the model's size allows, a power
+  of two so that they are exact; directions are two of 16 bits; a corner hangs
+  on its four strongest joints. Of a clip's keys only those are kept that the
+  skin would miss by a tenth of a millimetre for that track alone.
+- **What the game reads of all this it checks once**, strictly, so that nothing
+  after needs to. The baker reads each model back before it says it is good.
 - **Credits** are part of an asset's record. A pack with a missing licence does
   not build, and the credits screen is generated. Veilmark ships CC BY work and
   must name it.
@@ -685,6 +692,25 @@ Still open, with this document's proposal:
 
 ## 25. Measured
 
+**The baker, 2026-12-25.** All of Veilmark's sources, 2,149 files of 1 GB with
+what lies beside them, for a PC with the fast packing: 4 minutes 5 s with 3
+threads on the same busy machine, 1.8 GB in 3,245 packs. Four plants from Poly
+Haven are refused, rightly: each names a picture that is not in the project.
+
+- Every model was read again from outside and held against its file: nodes stand
+  within 5 parts in 10 million, no corner is further off than half a step of its
+  grid, normals and tangents turn by less than 0.004 degrees, weights are off by
+  less than 1/160.
+- Clips shrank from 28.4 MB to 3.0 MB. At the skin, looked at on up to 400 places
+  of each model, they are off by at most 0.58 mm, where 0.5 was the aim: 3 of the
+  229 models go past it.
+- Not one of 9,000 damaged packs stopped the game's readers, and each model that
+  was still read held together.
+- The same bytes on x86 and on ARM under emulation, for a PC and for Android.
+- Tangents a file lacks are made here, not by MikkTSpace, which many bakers of
+  normal maps use: a seam may show where a map was baked for that. Not looked at.
+- **Not built yet:** credits, data tables and scenes (§13, §21).
+
 **Clusters, 2026-12-25.** All 233 of Veilmark's models, 4.88 million triangles,
 became 124,902 clusters in 237 s of one thread on the same machine, still busy;
 the longest, a cliff of 194,080 triangles, took about 11 s.
@@ -753,8 +779,6 @@ Ogg Vorbis, TrueType and SVG icons, on the same cloud machine:
 - The SVG reader found a fault in the Resid compiler: a record rebuilt in place
   from its own fields could keep an old value. It needs a Resid with that fixed.
 - Sheen and any extension a file does not require are passed over.
-- **Not built yet:** the region with no grants around each file (§12), data
-  tables, scenes and packs.
 
 **The ground step, 2026-12-24.** `games/ride`: a rider gallops at up to 14 m/s
 from one end to the other of a made-up land 8 km long and 2 km wide, 48,000 ticks

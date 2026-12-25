@@ -421,6 +421,9 @@ Bool plain_name(Str s, Int i, Int dots) {
     return plain_name(s, i + 1, if (c == 46 && dots < 2) { dots + 1 } else { 9 });
 }
 
+/// Whether an image's `uri` names a file beside or below the model.
+pub Bool gltf_beside(Str s) { return plain_name(s, 0, 0); }
+
 type GImages = { Src g; List(Held) h; };
 GImages images_of(Src g, List(Int) is, Int i, List(Held) o) {
     if (i >= is.len() || g.why != "") { return GImages { .g = g, .h = o }; }

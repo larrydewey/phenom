@@ -44,6 +44,7 @@ own land_add rebuild l - dyn not-owned:l(param-shared)
 own land_add with l.cells concat#0 dyn not-owned:l(param-shared)
 own land_add with l.row with#0 dyn not-owned:l(param-shared)
 own land_drop with row with#0 copy alias:l.cells[!k11]
+own load_bytes arg g.r save.to#0 dyn not-owned:g(init)
 own load_file arg a.r save.named#0 copy alias:file
 own load_file arg m save.taken#0 dyn not-owned:m(init)
 own load_file arg n.r save.to#0 dyn not-owned:n(init)
@@ -62,6 +63,7 @@ own load_small arg end save.failed#0 dyn not-owned:end(init)
 own load_small arg g.r save.to#0 dyn not-owned:g(init)
 own load_small arg r save.framed#0 dyn not-owned:r(param-shared)
 own load_start argpart body save.taken#0 dyn not-owned:body(param-shared)
+own load_texts arg g.r save.texts_at#5 dyn not-owned:g(init)
 own replay.changed with b with#0 copy live-self:b
 own restructure__g_Bolts_NewBolt arg h.rows world.bo_keep#0 dyn not-owned:h(init)
 own restructure__g_Bolts_NewBolt arg h.slots table.with_born__g_Bolts_NewBolt#1 dyn not-owned:h(init)
@@ -89,14 +91,13 @@ own run arg w1 run#0 dyn not-owned:w1(init)
 own run rebuild r - dyn not-owned:r(param-shared)
 own run with r.ns concat#0 dyn not-owned:r(param-shared)
 own save.framed arg g.r save.failed#0 dyn not-owned:g(init)
-own save.framed arg r0 save.named#0 dyn not-owned:r0(param-shared)
 own save.framed arg t.r save.failed#0 dyn not-owned:t(init)
 own save.framed arg t.r save.taken#0 dyn not-owned:t(init)
 own save.framed rebuild g - dyn not-owned:g(init)
 own save.framed rebuild t - dyn not-owned:t(init)
 own save.named arg n.r save.failed#0 dyn not-owned:n(init)
-own save.named arg r save.taken#0 dyn not-owned:r(param-shared)
-own save.named rebuild 16040_0 - dyn not-owned:16040_0(init)
+own save.named arg r save.taken#0 copy live-self:r.b
+own save.named rebuild 16277_0 - dyn not-owned:16277_0(init)
 own step rebuild o - dyn not-owned:o(param-shared)
 own stream.dropped arg s stream.dropped#0 copy alias:g
 own stream.take with s.here[] concat#0 copy alias:g

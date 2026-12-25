@@ -1,0 +1,395 @@
+// A model as the game wants it (engine/looks.resid) from what its file says.
+import "gltf.resid";
+import "mips.resid";
+import "simplify.resid";
+import "clusters.resid";
+import "clip.resid";
+import "../engine/save.resid";
+import "../engine/looks.resid";
+
+/// A picture a model wants as a texture: which of its images, what it holds,
+/// and below which cover a point is left out (0: none is).
+pub type Want = { Int image; Holds holds; Float cut; };
+/// A model all but its textures' names, and the textures.
+pub type Made = { Look look; List(Want) wants; };
+
+// ─── Nodes ─────────────────────────────────────────────────────────────
+
+// The file's nodes with parents first: `order` the file's, `at` where each went.
+type Order = { List(Int(32)) order; List(Int(32)) at; };
+List(Int(32)) zeros32(Int n, ListBuf(Int(32)) o) { if (n <= 0) { return o.finish(); } return zeros32(n - 1, o.push((Int(32))0)); }
+List(Int) depths(List(Node) n, Int i, List(Int) d) {
+    if (i >= n.len()) { return d; }
+    if (d[i] > 0) { return depths(n, i + 1, d); }
+    Int up = known(n, d, i, 0);
+    return depths(n, i + 1, marked(n, i, up, d));
+}
+// How deep a node lies: steps to one that is known, and that one's depth.
+Int known(List(Node) n, List(Int) d, Int i, Int steps) { if (i < 0) { return steps; } if (d[i] > 0) { return steps + d[i]; } return known(n, d, n[i].parent, steps + 1); }
+List(Int) marked(List(Node) n, Int i, Int v, List(Int) d) { if (i < 0 || d[i] > 0) { return d; } return marked(n, n[i].parent, v - 1, d.with(i, v)); }
+List(Int) deep_keys(List(Int) d, Int i, ListBuf(Int) o) { if (i >= d.len()) { return o.finish(); } return deep_keys(d, i + 1, o.push(d[i] << 32 | i)); }
+Order order_from(List(Int) k, Int i, ListBuf(Int(32)) o, List(Int(32)) at) {
+    if (i >= k.len()) { return Order { .order = o.finish(), .at = at }; }
+    Int n = k[i] & 4294967295;
+    return order_from(k, i + 1, o.push((Int(32))n), at.with(n, (Int(32))i));
+}
+Order ordered(List(Node) n) {
+    List(Int) none = [];
+    return order_from(sort(deep_keys(depths(n, 0, none.grow(n.len(), 0)), 0, ListBuf())), 0, ListBuf(), zeros32(n.len(), ListBuf()));
+}
+
+// Place, turn and size of a matrix; `ok`: it is nothing more than those.
+type Stand = { List(Float(32)) v; Bool ok; };
+Float len3(Float x, Float y, Float z) { return sqrt(x * x + y * y + z * z); }
+List(Float(32)) ten(Float x, Float y, Float z, Float a, Float b, Float c, Float d, Float p, Float q, Float r) { return [(Float(32))x, (Float(32))y, (Float(32))z, (Float(32))a, (Float(32))b, (Float(32))c, (Float(32))d, (Float(32))p, (Float(32))q, (Float(32))r]; }
+Stand stand_of(List(Float(32)) m) {
+    if (m.len() == 10) {
+        Float l = sqrt((Float)m[3] * (Float)m[3] + (Float)m[4] * (Float)m[4] + (Float)m[5] * (Float)m[5] + (Float)m[6] * (Float)m[6]);
+        Float k = if (l > 0.0) { 1.0 / l } else { 0.0 };
+        return Stand { .v = ten((Float)m[0], (Float)m[1], (Float)m[2], (Float)m[3] * k, (Float)m[4] * k, (Float)m[5] * k, if (l > 0.0) { (Float)m[6] * k } else { 1.0 }, (Float)m[7], (Float)m[8], (Float)m[9]), .ok = true };
+    }
+    Float sx = len3((Float)m[0], (Float)m[1], (Float)m[2]);
+    Float sy = len3((Float)m[4], (Float)m[5], (Float)m[6]);
+    Float sz = len3((Float)m[8], (Float)m[9], (Float)m[10]);
+    if (!(sx > 0.0) || !(sy > 0.0) || !(sz > 0.0)) { return Stand { .v = ten((Float)m[12], (Float)m[13], (Float)m[14], 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0), .ok = sx + sy + sz == 0.0 }; }
+    Float d0 = (Float)m[5] / sy * ((Float)m[10] / sz) - (Float)m[6] / sy * ((Float)m[9] / sz);
+    Float d1 = (Float)m[6] / sy * ((Float)m[8] / sz) - (Float)m[4] / sy * ((Float)m[10] / sz);
+    Float d2 = (Float)m[4] / sy * ((Float)m[9] / sz) - (Float)m[5] / sy * ((Float)m[8] / sz);
+    Float det = (Float)m[0] / sx * d0 + (Float)m[1] / sx * d1 + (Float)m[2] / sx * d2;
+    // turned inside out: the first size is below 0
+    Float gx = if (det < 0.0) { 0.0 - sx } else { sx };
+    Float a = (Float)m[0] / gx;
+    Float b = (Float)m[1] / gx;
+    Float c = (Float)m[2] / gx;
+    Float d = (Float)m[4] / sy;
+    Float e = (Float)m[5] / sy;
+    Float f = (Float)m[6] / sy;
+    Float g = (Float)m[8] / sz;
+    Float h = (Float)m[9] / sz;
+    Float i = (Float)m[10] / sz;
+    Bool square = abs(a * d + b * e + c * f) < 0.001 && abs(a * g + b * h + c * i) < 0.001 && abs(d * g + e * h + f * i) < 0.001;
+    Float tw = 1.0 + a + e + i;
+    Float tx = 1.0 + a - e - i;
+    Float ty = 1.0 - a + e - i;
+    Float tz = 1.0 - a - e + i;
+    Float most = max(max(tw, tx), max(ty, tz));
+    Float s = 0.5 / sqrt(most);
+    Bool w1 = tw == most;
+    Bool x1 = !w1 && tx == most;
+    Bool y1 = !w1 && !x1 && ty == most;
+    Float qx = if (w1) { (f - h) * s } else { if (x1) { most * s } else { if (y1) { (b + d) * s } else { (c + g) * s } } };
+    Float qy = if (w1) { (g - c) * s } else { if (x1) { (b + d) * s } else { if (y1) { most * s } else { (f + h) * s } } };
+    Float qz = if (w1) { (b - d) * s } else { if (x1) { (c + g) * s } else { if (y1) { (f + h) * s } else { most * s } } };
+    Float qw = if (w1) { most * s } else { if (x1) { (f - h) * s } else { if (y1) { (g - c) * s } else { (b - d) * s } } };
+    return Stand { .v = ten((Float)m[12], (Float)m[13], (Float)m[14], qx, qy, qz, qw, gx, sy, sz), .ok = square };
+}
+type Nodes = { List(Int(32)) up; List(Float(32)) stands; List(Str) names; Str why; };
+Nodes nodes_made(List(Node) n, Order o, Int i, List(Int(32)) up, List(Float(32)) stands, List(Str) names) {
+    if (i >= n.len()) { return Nodes { .up = up, .stands = stands, .names = names, .why = "" }; }
+    Node x = n[(Int)o.order[i]];
+    Stand s = stand_of(x.stands);
+    if (!s.ok) { return Nodes { .up = up, .stands = stands, .names = names, .why = f"node {x.name} is askew: apply its size in the editor" }; }
+    return nodes_made(n, o, i + 1, up.concat([if (x.parent < 0) { (Int(32))(-1) } else { o.at[x.parent] }, (Int(32))x.mesh, (Int(32))x.skin]), stands.concat(s.v), names.concat([x.name]));
+}
+
+// ─── Corners ───────────────────────────────────────────────────────────
+
+type Ends = { Float lo; Float hi; };
+Ends ends3(List(Float(32)) v, Int c, Int i, Float lo, Float hi) { if (i >= v.len()) { return Ends { .lo = lo, .hi = hi }; } return ends3(v, c, i + 3, min(lo, (Float)v[i + c]), max(hi, (Float)v[i + c])); }
+// How far shapes move corners along a way, all of them together.
+Float stretched(List(Shape) s, Int i, Int c, Float o) { if (i >= s.len()) { return o; } Ends e = ends3(s[i].at, c, 0, 0.0, 0.0); return stretched(s, i + 1, c, max(o, max(e.hi, 0.0 - e.lo))); }
+Ends all_ends(List(Surface) p, Int c, Int i, Float lo, Float hi) { if (i >= p.len()) { return Ends { .lo = lo, .hi = hi }; } Ends e = ends3(p[i].at, c, 0, lo, hi); return all_ends(p, c, i + 1, e.lo, e.hi); }
+Float all_stretched(List(Surface) p, Int c, Int i, Float o) { if (i >= p.len()) { return o; } return all_stretched(p, c, i + 1, stretched(p[i].shapes, 0, c, o)); }
+Float power_above(Float v, Float p) { if (p >= v) { return p; } return power_above(v, p * 2.0); }
+Float power_below(Float v, Float p) { if (p / 2.0 < v || p < 0.000000000001) { return p; } return power_below(v, p / 2.0); }
+// The step of the grid: a power of two, so that all of its points are exact.
+type Grid = { Float step; Float x; Float y; Float z; };
+Float down_to(Float v, Float step) { Float q = v / step; Float t = (Float)(Int)q; return (if (t > q) { t - 1.0 } else { t }) * step; }
+Grid grid_of(List(Surface) p) {
+    Float big = 1000000000000000000.0 * 1000000000000000000.0 * 1000.0;
+    Ends x = all_ends(p, 0, 0, big, 0.0 - big);
+    Ends y = all_ends(p, 1, 0, big, 0.0 - big);
+    Ends z = all_ends(p, 2, 0, big, 0.0 - big);
+    if (x.lo > x.hi) { return Grid { .step = 1.0, .x = 0.0, .y = 0.0, .z = 0.0 }; }
+    Float wide = max(x.hi - x.lo, max(y.hi - y.lo, z.hi - z.lo));
+    Float move = max(all_stretched(p, 0, 0, 0.0), max(all_stretched(p, 1, 0, 0.0), all_stretched(p, 2, 0, 0.0)));
+    // far from 0 a float is no finer than this
+    Float far = max(max(abs(x.lo), abs(x.hi)), max(max(abs(y.lo), abs(y.hi)), max(abs(z.lo), abs(z.hi))));
+    Float want = max(max(wide / 65534.0, move / 32766.0), far / 16777216.0);
+    Float step = if (want <= 1.0) { power_below(want, 1.0) } else { power_above(want, 1.0) };
+    return Grid { .step = step, .x = down_to(x.lo, step), .y = down_to(y.lo, step), .z = down_to(z.lo, step) };
+}
+Int on_grid(Float v, Float low, Float step) { return clamp((Int)((v - low) / step + 0.5), 0, 65535); }
+List(Float(32)) gridded(List(Float(32)) v, Grid g, Int i, ListBuf(Float(32)) o) {
+    if (i >= v.len()) { return o.finish(); }
+    return gridded(v, g, i + 3, o.push((Float(32))(g.x + g.step * (Float)on_grid((Float)v[i], g.x, g.step))).push((Float(32))(g.y + g.step * (Float)on_grid((Float)v[i + 1], g.y, g.step))).push((Float(32))(g.z + g.step * (Float)on_grid((Float)v[i + 2], g.z, g.step))));
+}
+
+// Rows of a column, one for each corner of each triangle.
+List(Float(32)) apart(List(Float(32)) v, Int wide, List(Int(32)) t, Int i, Int k, ListBuf(Float(32)) o) {
+    if (v.len() == 0 || i >= t.len()) { return o.finish(); }
+    if (k >= wide) { return apart(v, wide, t, i + 1, 0, o); }
+    return apart(v, wide, t, i, k + 1, o.push(v[(Int)t[i] * wide + k]));
+}
+// Joints and weights come set after set, so rows of 4 with `corners` between.
+List(Float(32)) apart_sets(List(Float(32)) v, Int corners, List(Int(32)) t, Int set, List(Float(32)) o) {
+    if (set * corners * 4 >= v.len()) { return o; }
+    return apart_sets(v, corners, t, set + 1, o.concat(apart(v[set * corners * 4..(set + 1) * corners * 4], 4, t, 0, 0, ListBuf())));
+}
+List(Int(32)) apart_joints(List(Int(32)) v, Int corners, List(Int(32)) t, Int set, Int i, Int k, ListBuf(Int(32)) o) {
+    if (set * corners * 4 >= v.len()) { return o.finish(); }
+    if (i >= t.len()) { return apart_joints(v, corners, t, set + 1, 0, 0, o); }
+    if (k >= 4) { return apart_joints(v, corners, t, set, i + 1, 0, o); }
+    return apart_joints(v, corners, t, set, i, k + 1, o.push(v[(set * corners + (Int)t[i]) * 4 + k]));
+}
+List(List(Float(32))) apart_uv(List(List(Float(32))) v, List(Int(32)) t, Int i, List(List(Float(32))) o) { if (i >= v.len()) { return o; } return apart_uv(v, t, i + 1, o.concat([apart(v[i], 2, t, 0, 0, ListBuf())])); }
+List(Shape) apart_shapes(List(Shape) v, List(Int(32)) t, Int i, List(Shape) o) { if (i >= v.len()) { return o; } return apart_shapes(v, t, i + 1, o.concat([Shape { .at = apart(v[i].at, 3, t, 0, 0, ListBuf()), .out = apart(v[i].out, 3, t, 0, 0, ListBuf()) }])); }
+List(Int(32)) up_to(Int n, Int i, ListBuf(Int(32)) o) { if (i >= n) { return o.finish(); } return up_to(n, i + 1, o.push((Int(32))i)); }
+List(Float(32)) faces(List(Float(32)) at, Int i, ListBuf(Float(32)) o) {
+    if (i >= at.len()) { return o.finish(); }
+    Float ax = (Float)at[i + 3] - (Float)at[i];
+    Float ay = (Float)at[i + 4] - (Float)at[i + 1];
+    Float az = (Float)at[i + 5] - (Float)at[i + 2];
+    Float bx = (Float)at[i + 6] - (Float)at[i];
+    Float by = (Float)at[i + 7] - (Float)at[i + 1];
+    Float bz = (Float)at[i + 8] - (Float)at[i + 2];
+    Float x = ay * bz - az * by;
+    Float y = az * bx - ax * bz;
+    Float z = ax * by - ay * bx;
+    Float l = len3(x, y, z);
+    Float(32) u = (Float(32))(if (l > 0.0) { x / l } else { 0.0 });
+    Float(32) v = (Float(32))(if (l > 0.0) { y / l } else { 1.0 });
+    Float(32) w = (Float(32))(if (l > 0.0) { z / l } else { 0.0 });
+    return faces(at, i + 9, o.push(u).push(v).push(w).push(u).push(v).push(w).push(u).push(v).push(w));
+}
+// A surface without normals is flat in every triangle, so that no two share a
+// corner.
+Surface with_normals(Surface s) {
+    if (s.out.len() > 0 || s.tris.len() == 0) { return s; }
+    List(Float(32)) at = apart(s.at, 3, s.tris, 0, 0, ListBuf());
+    return Surface { .mesh = s.mesh, .material = s.material, .corners = s.tris.len(), .at = at, .out = faces(at, 0, ListBuf()), .along = [], .uv = apart_uv(s.uv, s.tris, 0, []), .tint = apart(s.tint, 4, s.tris, 0, 0, ListBuf()),
+        .joints = apart_joints(s.joints, s.corners, s.tris, 0, 0, 0, ListBuf()), .weights = apart_sets(s.weights, s.corners, s.tris, 0, []), .tris = up_to(s.tris.len(), 0, ListBuf()), .shapes = apart_shapes(s.shapes, s.tris, 0, []) };
+}
+
+// Along what the picture's rows run at each corner: summed over its triangles
+// (weighed by their size), made square to the normal; the fourth is on which
+// side the third direction lies. Where a file has none, so did its baker.
+List(Float) lean(List(Float) o, Int c, Float x, Float y, Float z, Float s) {
+    Float a = o[c * 4];
+    Float b = o[c * 4 + 1];
+    Float d = o[c * 4 + 2];
+    Float e = o[c * 4 + 3];
+    return o.with(c * 4, a + x).with(c * 4 + 1, b + y).with(c * 4 + 2, d + z).with(c * 4 + 3, e + s);
+}
+List(Float) leans(List(Float(32)) at, List(Float(32)) uv, List(Int(32)) t, Int i, List(Float) o) {
+    if (i >= t.len()) { return o; }
+    Int a = (Int)t[i];
+    Int b = (Int)t[i + 1];
+    Int c = (Int)t[i + 2];
+    Float ex = (Float)at[b * 3] - (Float)at[a * 3];
+    Float ey = (Float)at[b * 3 + 1] - (Float)at[a * 3 + 1];
+    Float ez = (Float)at[b * 3 + 2] - (Float)at[a * 3 + 2];
+    Float fx = (Float)at[c * 3] - (Float)at[a * 3];
+    Float fy = (Float)at[c * 3 + 1] - (Float)at[a * 3 + 1];
+    Float fz = (Float)at[c * 3 + 2] - (Float)at[a * 3 + 2];
+    Float eu = (Float)uv[b * 2] - (Float)uv[a * 2];
+    Float ev = (Float)uv[b * 2 + 1] - (Float)uv[a * 2 + 1];
+    Float fu = (Float)uv[c * 2] - (Float)uv[a * 2];
+    Float fv = (Float)uv[c * 2 + 1] - (Float)uv[a * 2 + 1];
+    Float d = eu * fv - fu * ev;
+    Float x = (ex * fv - fx * ev) * (if (d < 0.0) { -1.0 } else { 1.0 });
+    Float y = (ey * fv - fy * ev) * (if (d < 0.0) { -1.0 } else { 1.0 });
+    Float z = (ez * fv - fz * ev) * (if (d < 0.0) { -1.0 } else { 1.0 });
+    Float l = len3(x, y, z);
+    if (d == 0.0 || !(l > 0.0)) { return leans(at, uv, t, i + 3, o); }
+    Float w = len3(ey * fz - ez * fy, ez * fx - ex * fz, ex * fy - ey * fx) / l;
+    // v runs down the picture, so the third direction is the other way round
+    Float s = if (d < 0.0) { l * w } else { 0.0 - l * w };
+    return leans(at, uv, t, i + 3, lean(lean(lean(o, a, x * w, y * w, z * w, s), b, x * w, y * w, z * w, s), c, x * w, y * w, z * w, s));
+}
+List(Float(32)) squared(List(Float(32)) n, List(Float) t, Int i, ListBuf(Float(32)) o) {
+    if (i * 3 >= n.len()) { return o.finish(); }
+    Float x = (Float)n[i * 3];
+    Float y = (Float)n[i * 3 + 1];
+    Float z = (Float)n[i * 3 + 2];
+    Float d = if (t.len() > 0) { x * t[i * 4] + y * t[i * 4 + 1] + z * t[i * 4 + 2] } else { 0.0 };
+    Float a = if (t.len() > 0) { t[i * 4] - x * d } else { 0.0 };
+    Float b = if (t.len() > 0) { t[i * 4 + 1] - y * d } else { 0.0 };
+    Float c = if (t.len() > 0) { t[i * 4 + 2] - z * d } else { 0.0 };
+    Float l = len3(a, b, c);
+    Float s = if (t.len() > 0 && t[i * 4 + 3] > 0.0) { 1.0 } else { -1.0 };
+    if (l > 0.0) { return squared(n, t, i + 1, o.push((Float(32))(a / l)).push((Float(32))(b / l)).push((Float(32))(c / l)).push((Float(32))s)); }
+    // no picture here: any way that is square to the normal
+    Bool up = abs(y) < 0.9;
+    Float p = if (up) { z } else { 0.0 };
+    Float q = if (up) { 0.0 } else { 0.0 - z };
+    Float r = if (up) { 0.0 - x } else { y };
+    Float m = max(len3(p, q, r), 0.000001);
+    return squared(n, t, i + 1, o.push((Float(32))(p / m)).push((Float(32))(q / m)).push((Float(32))(r / m)).push((Float(32))s));
+}
+Surface with_leans(Surface s) {
+    if (s.along.len() > 0) { return s; }
+    List(Float) none = [];
+    List(Float) t = if (s.uv.len() > 0) { leans(s.at, s.uv[0], s.tris, 0, none.grow(s.corners * 4, 0.0)) } else { [] };
+    return Surface { .mesh = s.mesh, .material = s.material, .corners = s.corners, .at = s.at, .out = s.out, .along = squared(s.out, t, 0, ListBuf()), .uv = s.uv, .tint = s.tint, .joints = s.joints, .weights = s.weights, .tris = s.tris, .shapes = s.shapes };
+}
+
+// ─── Columns ───────────────────────────────────────────────────────────
+
+List(Int(32)) places(Surface s, Grid g, Int i, ListBuf(Int(32)) o) {
+    if (i >= s.corners) { return o.finish(); }
+    Int x = on_grid((Float)s.at[i * 3], g.x, g.step);
+    Int y = on_grid((Float)s.at[i * 3 + 1], g.y, g.step);
+    Int z = on_grid((Float)s.at[i * 3 + 2], g.z, g.step);
+    return places(s, g, i + 1, o.push(halves(x, y)).push(halves(z, if ((Float)s.along[i * 4 + 3] < 0.0) { 1 } else { 0 })));
+}
+List(Int(32)) lean_words(Surface s, Int i, ListBuf(Int(32)) o) {
+    if (i >= s.corners) { return o.finish(); }
+    return lean_words(s, i + 1, o.push(way_word((Float)s.out[i * 3], (Float)s.out[i * 3 + 1], (Float)s.out[i * 3 + 2])).push(way_word((Float)s.along[i * 4], (Float)s.along[i * 4 + 1], (Float)s.along[i * 4 + 2])));
+}
+List(Float(32)) uv_rows(Surface s, Int sets, Int i, Int k, ListBuf(Float(32)) o) {
+    if (i >= s.corners || sets == 0) { return o.finish(); }
+    if (k >= sets) { return uv_rows(s, sets, i + 1, 0, o); }
+    if (k >= s.uv.len()) { return uv_rows(s, sets, i, k + 1, o.push((Float(32))0.0).push((Float(32))0.0)); }
+    return uv_rows(s, sets, i, k + 1, o.push(s.uv[k][i * 2]).push(s.uv[k][i * 2 + 1]));
+}
+Int eight_of(Float(32) v) { return clamp((Int)((Float)v * 255.0 + 0.5), 0, 255); }
+List(Int(32)) tints(Surface s, Int i, ListBuf(Int(32)) o) {
+    if (i >= s.corners) { return o.finish(); }
+    if (s.tint.len() == 0) { return tints(s, i + 1, o.push((Int(32))(-1))); }
+    return tints(s, i + 1, o.push(word(eight_of(s.tint[i * 4]) | eight_of(s.tint[i * 4 + 1]) << 8 | eight_of(s.tint[i * 4 + 2]) << 16 | eight_of(s.tint[i * 4 + 3]) << 24)));
+}
+// The four joints that hold a corner most, and by how much of 255.
+type Hold = { Int j; Float w; };
+Hold hold_at(Surface s, Int c, Int i) { Int k = (i / 4 * s.corners + c) * 4 + i % 4; return Hold { .j = (Int)s.joints[k], .w = (Float)s.weights[k] }; }
+Bool taken_one(List(Int) t, Int v, Int i) { if (i >= t.len()) { return false; } if (t[i] == v) { return true; } return taken_one(t, v, i + 1); }
+Int strongest(Surface s, Int c, Int n, List(Int) but, Int i, Int best, Float w) {
+    if (i >= n) { return best; }
+    Hold h = hold_at(s, c, i);
+    return if (h.w > w && !taken_one(but, i, 0)) { strongest(s, c, n, but, i + 1, i, h.w) } else { strongest(s, c, n, but, i + 1, best, w) };
+}
+List(Int) four_strongest(Surface s, Int c, Int n, List(Int) o) {
+    if (o.len() >= 4) { return o; }
+    Int b = strongest(s, c, n, o, 0, -1, 0.0);
+    return if (b < 0) { o } else { four_strongest(s, c, n, o.concat([b])) };
+}
+Float held_sum(Surface s, Int c, List(Int) f, Int i, Float o) { if (i >= f.len()) { return o; } return held_sum(s, c, f, i + 1, o + hold_at(s, c, f[i]).w); }
+Int share_of(Surface s, Int c, List(Int) f, Int i, Float sum) { return if (i >= f.len()) { 0 } else { (Int)(hold_at(s, c, f[i]).w / sum * 255.0 + 0.5) }; }
+Int joint_of(Surface s, Int c, List(Int) f, Int i) { return if (i >= f.len()) { 0 } else { hold_at(s, c, f[i]).j }; }
+type Holds4 = { List(Int(32)) joints; List(Int(32)) weights; };
+Holds4 holds4(Surface s, Int c, ListBuf(Int(32)) j, ListBuf(Int(32)) w) {
+    if (c >= s.corners) { return Holds4 { .joints = j.finish(), .weights = w.finish() }; }
+    List(Int) f = if (s.weights.len() == 0) { [] } else { four_strongest(s, c, s.weights.len() / s.corners, []) };
+    Float sum = held_sum(s, c, f, 0, 0.0);
+    Int b = share_of(s, c, f, 1, sum);
+    Int d = min(share_of(s, c, f, 2, sum), 255 - b);
+    Int e = min(share_of(s, c, f, 3, sum), 255 - b - d);
+    return holds4(s, c + 1, j.push(halves(joint_of(s, c, f, 0), joint_of(s, c, f, 1))).push(halves(joint_of(s, c, f, 2), joint_of(s, c, f, 3))), w.push(word((255 - b - d - e) | b << 8 | d << 16 | e << 24)));
+}
+Int step_of(Float v, Float step) { Float q = v / step; return clamp((Int)(if (q < 0.0) { q - 0.5 } else { q + 0.5 }), -32767, 32767); }
+List(Int(32)) moves_of(Shape h, Float step, Int first, Int i, ListBuf(Int(32)) o) {
+    if (i * 3 >= h.at.len()) { return o.finish(); }
+    Int x = step_of((Float)h.at[i * 3], step);
+    Int y = step_of((Float)h.at[i * 3 + 1], step);
+    Int z = step_of((Float)h.at[i * 3 + 2], step);
+    Bool n = h.out.len() > 0;
+    Int a = if (n) { step_of((Float)h.out[i * 3], 0.00006103515625) } else { 0 };
+    Int b = if (n) { step_of((Float)h.out[i * 3 + 1], 0.00006103515625) } else { 0 };
+    Int c = if (n) { step_of((Float)h.out[i * 3 + 2], 0.00006103515625) } else { 0 };
+    if (x == 0 && y == 0 && z == 0 && a == 0 && b == 0 && c == 0) { return moves_of(h, step, first, i + 1, o); }
+    return moves_of(h, step, first, i + 1, o.push((Int(32))(first + i)).push(halves(x, y)).push(halves(z, a)).push(halves(b, c)));
+}
+
+type Parts = {
+    List(Int(32)) place; List(Int(32)) lean; List(Float(32)) uv; List(Int(32)) tint; List(Int(32)) joints; List(Int(32)) weights;
+    List(Int(32)) surfaces; List(Int(32)) clusters; List(Float(32)) reach; List(Int(32)) named; List(Int(32)) tris; List(Int(32)) shapes; List(Int(32)) moved;
+};
+List(Int(32)) shifted(List(Int(32)) v, Int by, Int i, ListBuf(Int(32)) o) { if (i >= v.len()) { return o.finish(); } return shifted(v, by, i + 1, o.push((Int(32))((Int)v[i] + by))); }
+List(Int(32)) threes(List(UInt(8)) t, Int i, ListBuf(Int(32)) o) { if (i >= t.len()) { return o.finish(); } return threes(t, i + 3, o.push((Int(32))((Int)t[i] | (Int)t[i + 1] << 8 | (Int)t[i + 2] << 16))); }
+Float(32) f32(Float v) { return (Float(32))v; }
+Parts with_clusters(Parts p, List(Cluster) c, Int first, Int i) {
+    if (i >= c.len()) { return p; }
+    Cluster k = c[i];
+    return with_clusters(Parts { .place = p.place, .lean = p.lean, .uv = p.uv, .tint = p.tint, .joints = p.joints, .weights = p.weights, .surfaces = p.surfaces,
+        .clusters = p.clusters.concat([(Int(32))p.named.len(), (Int(32))k.corners.len(), (Int(32))p.tris.len(), (Int(32))(k.tris.len() / 3)]),
+        .reach = p.reach.concat([f32(k.ball.x), f32(k.ball.y), f32(k.ball.z), f32(k.ball.r), f32(k.off), f32(k.lod.x), f32(k.lod.y), f32(k.lod.z), f32(k.lod.r), f32(k.up), f32(k.up_lod.x), f32(k.up_lod.y), f32(k.up_lod.z), f32(k.up_lod.r)]),
+        .named = p.named.concat(shifted(k.corners, first, 0, ListBuf())), .tris = p.tris.concat(threes(k.tris, 0, ListBuf())), .shapes = p.shapes, .moved = p.moved }, c, first, i + 1);
+}
+Parts with_shapes(Parts p, List(Shape) h, Float step, Int surface, Int first, Int i) {
+    if (i >= h.len()) { return p; }
+    List(Int(32)) m = moves_of(h[i], step, first, 0, ListBuf());
+    return with_shapes(Parts { .place = p.place, .lean = p.lean, .uv = p.uv, .tint = p.tint, .joints = p.joints, .weights = p.weights, .surfaces = p.surfaces, .clusters = p.clusters, .reach = p.reach, .named = p.named, .tris = p.tris,
+        .shapes = p.shapes.concat([(Int(32))surface, (Int(32))(p.moved.len() / 4), (Int(32))(m.len() / 4)]), .moved = p.moved.concat(m) }, h, step, surface, first, i + 1);
+}
+Parts parts_made(List(Surface) all, Grid g, Int sets, Bool tinted, Bool held, Int i, Parts p) {
+    if (i >= all.len()) { return p; }
+    Surface s = with_leans(with_normals(all[i]));
+    List(Cluster) c = clusters_of(gridded(s.at, g, 0, ListBuf()), s.out, if (s.uv.len() > 0) { s.uv[0] } else { [] }, s.tris);
+    Int first = p.place.len() / 2;
+    List(Int(32)) none = [];
+    Holds4 h = if (held) { holds4(s, 0, ListBuf(), ListBuf()) } else { Holds4 { .joints = none, .weights = none } };
+    Parts q = Parts { .place = p.place.concat(places(s, g, 0, ListBuf())), .lean = p.lean.concat(lean_words(s, 0, ListBuf())), .uv = p.uv.concat(uv_rows(s, sets, 0, 0, ListBuf())),
+        .tint = if (tinted) { p.tint.concat(tints(s, 0, ListBuf())) } else { p.tint }, .joints = p.joints.concat(h.joints), .weights = p.weights.concat(h.weights),
+        .surfaces = p.surfaces.concat([(Int(32))s.mesh, (Int(32))s.material, (Int(32))first, (Int(32))s.corners, (Int(32))(p.clusters.len() / 4), (Int(32))c.len()]),
+        .clusters = p.clusters, .reach = p.reach, .named = p.named, .tris = p.tris, .shapes = p.shapes, .moved = p.moved };
+    return parts_made(all, g, sets, tinted, held, i + 1, with_shapes(with_clusters(q, c, first, 0), s.shapes, g.step, i, first, 0));
+}
+Bool any_tint(List(Surface) p, Int i) { if (i >= p.len()) { return false; } if (p[i].tint.len() > 0) { return true; } return any_tint(p, i + 1); }
+Bool any_held(List(Surface) p, Int i) { if (i >= p.len()) { return false; } if (p[i].weights.len() > 0) { return true; } return any_held(p, i + 1); }
+
+// ─── Materials ─────────────────────────────────────────────────────────
+
+Int holds_kind(Holds h) { return match h { Colours => 0, Shiny => 1, Normals => 2, Numbers => 3 }; }
+Int wanted(List(Want) w, Want x, Int i) {
+    if (i >= w.len()) { return i; }
+    if (w[i].image == x.image && holds_kind(w[i].holds) == holds_kind(x.holds) && w[i].cut == x.cut) { return i; }
+    return wanted(w, x, i + 1);
+}
+type Matters = { List(Int(32)) rows; List(Float(32)) numbers; List(Str) names; List(Want) wants; };
+Matters picture(Matters m, Pic p, Holds h, Float cut) {
+    if (p.image < 0) { return Matters { .rows = m.rows.concat([(Int(32))(-1), (Int(32))0, (Int(32))0, (Int(32))0]), .numbers = m.numbers, .names = m.names, .wants = m.wants }; }
+    Want w = Want { .image = p.image, .holds = h, .cut = cut };
+    Int at = wanted(m.wants, w, 0);
+    return Matters { .rows = m.rows.concat([(Int(32))at, (Int(32))p.uv, (Int(32))p.edge_u, (Int(32))p.edge_v]), .numbers = m.numbers, .names = m.names, .wants = if (at == m.wants.len()) { m.wants.concat([w]) } else { m.wants } };
+}
+Int(32) one_if(Bool b) { return (Int(32))(if (b) { 1 } else { 0 }); }
+Matters matters_made(List(Matter) all, Int i, Matters m) {
+    if (i >= all.len()) { return m; }
+    Matter x = all[i];
+    List(Float(32)) n = x.color.concat([x.metal, x.rough]).concat(x.shine).concat([x.bump, x.shade]).concat(x.glow).concat([x.cut, x.coat, x.through, x.bend, (Float(32))0.0]);
+    List(Float(32)) v = n.concat(x.colors.move).concat(x.roughs.move).concat(x.shines.move).concat(x.bumps.move).concat(x.shades.move).concat(x.glows.move).concat([(Float(32))0.0, (Float(32))0.0, (Float(32))0.0, (Float(32))0.0]);
+    Matters a = Matters { .rows = m.rows.concat([one_if(x.gloss), (Int(32))x.cover, one_if(x.both), one_if(x.flat)]), .numbers = m.numbers.concat(v), .names = m.names.concat([x.name]), .wants = m.wants };
+    Matters b = picture(picture(picture(a, x.colors, Colours, if (x.cover == 1) { (Float)x.cut } else { if (x.cover == 0) { -1.0 } else { 0.0 } }), x.roughs, Numbers, 0.0), x.shines, Shiny, 0.0);
+    Matters c = picture(picture(picture(b, x.bumps, Normals, 0.0), x.shades, Numbers, 0.0), x.glows, Colours, -1.0);
+    return matters_made(all, i + 1, Matters { .rows = c.rows.concat([(Int(32))(-1), (Int(32))0, (Int(32))0, (Int(32))0]), .numbers = c.numbers, .names = c.names, .wants = c.wants });
+}
+Int used(Pic p, Int o) { return if (p.image < 0) { o } else { max(o, p.uv + 1) }; }
+Int sets_used(List(Matter) m, Int i, Int o) {
+    if (i >= m.len()) { return o; }
+    return sets_used(m, i + 1, used(m[i].colors, used(m[i].roughs, used(m[i].shines, used(m[i].bumps, used(m[i].shades, used(m[i].glows, o)))))));
+}
+
+type Skins = { List(Int(32)) rows; List(Int(32)) bones; List(Float(32)) into; };
+List(Int(32)) bones_of(List(Int) j, List(Int(32)) at, Int i, ListBuf(Int(32)) o) { if (i >= j.len()) { return o.finish(); } return bones_of(j, at, i + 1, o.push(at[j[i]])); }
+Skins skins_made(List(Skin) s, List(Int(32)) at, Int i, Skins o) {
+    if (i >= s.len()) { return o; }
+    return skins_made(s, at, i + 1, Skins { .rows = o.rows.concat([(Int(32))o.bones.len(), (Int(32))s[i].joints.len()]), .bones = o.bones.concat(bones_of(s[i].joints, at, 0, ListBuf())), .into = o.into.concat(s[i].into) });
+}
+List(Str) clip_names(List(Clip) c, Int i, List(Str) o) { if (i >= c.len()) { return o; } return clip_names(c, i + 1, o.concat([c[i].name])); }
+
+/// The model as the game has it. Its textures' names are to come.
+pub Result(Made, Str) model_made(Model m) {
+    if (m.nodes.len() > 65535) { return Err("it has more than 65,535 nodes"); }
+    Order o = ordered(m.nodes);
+    Nodes n = nodes_made(m.nodes, o, 0, [], [], []);
+    if (n.why != "") { return Err(n.why); }
+    Grid g = grid_of(m.parts);
+    Int sets = sets_used(m.matters, 0, 0);
+    Parts p = parts_made(m.parts, g, sets, any_tint(m.parts, 0), any_held(m.parts, 0), 0, Parts { .place = [], .lean = [], .uv = [], .tint = [], .joints = [], .weights = [], .surfaces = [], .clusters = [], .reach = [], .named = [], .tris = [], .shapes = [], .moved = [] });
+    Matters a = matters_made(m.matters, 0, Matters { .rows = [], .numbers = [], .names = [], .wants = [] });
+    Skins s = skins_made(m.skins, o.at, 0, Skins { .rows = [], .bones = [], .into = [] });
+    Clips c = clips_kept(m.clips, 0, o.at, n.stands, reach_of(m, n.up, n.stands, o.at), Clips { .clips = [], .lasts = [], .tracks = [], .ranges = [], .keys = [] });
+    return Ok(Made { .wants = a.wants, .look = Look { .step = (Float(32))g.step, .low = [(Float(32))g.x, (Float(32))g.y, (Float(32))g.z], .sets = sets, .place = p.place, .lean = p.lean, .uv = p.uv, .tint = p.tint, .joints = p.joints, .weights = p.weights,
+        .surfaces = p.surfaces, .clusters = p.clusters, .reach = p.reach, .named = p.named, .tris = p.tris, .shapes = p.shapes, .moved = p.moved, .nodes = n.up, .stands = n.stands, .skins = s.rows, .bones = s.bones, .into = s.into,
+        .matters = a.rows, .matter_numbers = a.numbers, .textures = [], .clips = c.clips, .lasts = c.lasts, .tracks = c.tracks, .ranges = c.ranges, .keys = c.keys, .node_names = n.names, .matter_names = a.names, .clip_names = clip_names(m.clips, 0, []) } });
+}

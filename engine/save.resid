@@ -41,6 +41,20 @@ ListBuf(UInt(8)) floats(ListBuf(UInt(8)) b, List(Float(32)) c, Int i) { return i
 
 ListBuf(UInt(8)) bytes(ListBuf(UInt(8)) b, List(UInt(8)) c, Int i) { return if (i >= c.len()) { b } else { bytes(b.push(c[i]), c, i + 1) }; }
 
+/// A column of bytes under a name.
+pub ListBuf(UInt(8)) save_bytes(ListBuf(UInt(8)) b, Str name, List(UInt(8)) c) { return bytes(column(b, name, 64, c.len()), c, 0); }
+
+ListBuf(UInt(8)) letter(ListBuf(UInt(8)) b, Int c) {
+    if (c < 128) { return b.push((UInt(8))c); }
+    if (c < 2048) { return b.push((UInt(8))(192 | c >> 6)).push((UInt(8))(128 | (c & 63))); }
+    if (c < 65536) { return b.push((UInt(8))(224 | c >> 12)).push((UInt(8))(128 | ((c >> 6) & 63))).push((UInt(8))(128 | (c & 63))); }
+    return b.push((UInt(8))(240 | c >> 18)).push((UInt(8))(128 | ((c >> 12) & 63))).push((UInt(8))(128 | ((c >> 6) & 63))).push((UInt(8))(128 | (c & 63)));
+}
+ListBuf(UInt(8)) spelt(ListBuf(UInt(8)) b, Str s, Int i) { return if (i >= str_len(s)) { b } else { spelt(if (str_char_at(s, i) == 0) { b } else { letter(b, str_char_at(s, i)) }, s, i + 1) }; }
+List(UInt(8)) all_spelt(List(Str) s, Int i, ListBuf(UInt(8)) o) { if (i >= s.len()) { return o.finish(); } return all_spelt(s, i + 1, spelt(o, s[i], 0).push((UInt(8))0)); }
+/// Texts under a name: their UTF-8, each with a zero after it.
+pub ListBuf(UInt(8)) save_texts(ListBuf(UInt(8)) b, Str name, List(Str) s) { return save_bytes(b, name, all_spelt(s, 0, ListBuf())); }
+
 /// The whole file around a finished body.
 pub List(UInt(8)) save_file(List(UInt(8)) body) {
     ListBuf(UInt(8)) b = ListBuf();
@@ -153,7 +167,7 @@ GotInt framed(Reader r0, Str name, Int tag, Int wide, Int n, Int most) {
     if (t.r.why == "" && t.v != tag) { return GotInt { .r = failed(t.r, f"{name} is another kind of column"), .v = 0 }; }
     GotInt g = taken(t.r, 2);
     if (g.r.why != "") { return GotInt { .r = g.r, .v = 0 }; }
-    if (g.v > r0.b.len() - g.r.at) { return GotInt { .r = failed(g.r, "it is cut"), .v = 0 }; }
+    if (g.v > g.r.b.len() - g.r.at) { return GotInt { .r = failed(g.r, "it is cut"), .v = 0 }; }
     Int k = g.v / wide;
     if (g.v % wide != 0 || (n >= 0 && k != n) || k > most) { return GotInt { .r = failed(g.r, f"{name} has {k} rows"), .v = 0 }; }
     return GotInt { .r = g.r, .v = k };
@@ -195,6 +209,45 @@ Int unfit(List(UInt(8)) b, Int at, Int i, Int n, Float far) {
     return if (v > far || v < 0.0 - far) { i } else { unfit(b, at, i + 1, n, far) };
 }
 List(Float(32)) floats_at(List(UInt(8)) b, Int at, Int i, Int n, ListBuf(Float(32)) o) { return if (i >= n) { o.finish() } else { floats_at(b, at, i + 1, n, o.push(float_of(number(b, at + i * 4, 4)))) }; }
+
+type GotBytes = { Reader r; List(UInt(8)) v; };
+/// The column of bytes under this name: `n` of them, or up to `most` for -1.
+pub GotBytes load_bytes(Reader r, Str name, Int n, Int most) {
+    GotInt g = framed(r, name, 64, 1, n, most);
+    if (g.r.why != "") { return GotBytes { .r = g.r, .v = [] }; }
+    return GotBytes { .r = to(g.r, g.r.at + g.v), .v = g.r.b[g.r.at..g.r.at + g.v] };
+}
+
+// The letter at `i`: its number and how long it is; 0 long when it is wrong.
+type Letter = { Int c; Int n; };
+Bool more_of(List(UInt(8)) b, Int i, Int n) { if (n <= 0) { return true; } if (i >= b.len() || (Int)b[i] >> 6 != 2) { return false; } return more_of(b, i + 1, n - 1); }
+Int six(List(UInt(8)) b, Int i, Int n, Int o) { if (n <= 0) { return o; } return six(b, i + 1, n - 1, o << 6 | ((Int)b[i] & 63)); }
+Letter letter_at(List(UInt(8)) b, Int i) {
+    Int c = (Int)b[i];
+    Letter none = Letter { .c = 0, .n = 0 };
+    if (c < 128) { return Letter { .c = c, .n = 1 }; }
+    Int n = if (c >= 194 && c < 224) { 2 } else { if (c >= 224 && c < 240) { 3 } else { if (c >= 240 && c < 245) { 4 } else { 0 } } };
+    if (n == 0 || !more_of(b, i + 1, n - 1)) { return none; }
+    Int v = six(b, i + 1, n - 1, c & (if (n == 2) { 31 } else { if (n == 3) { 15 } else { 7 } }));
+    Bool fits = v >= (if (n == 2) { 128 } else { if (n == 3) { 2048 } else { 65536 } }) && v < 1114112 && !(v >= 55296 && v < 57344);
+    return if (fits) { Letter { .c = v, .n = n } } else { none };
+}
+type GotTexts = { Reader r; List(Str) v; };
+GotTexts texts_at(List(UInt(8)) b, Int i, Int n, StrBuf o, List(Str) all, Reader r, Str name) {
+    if (i >= b.len()) {
+        Str rest = o.finish();
+        return GotTexts { .r = if (all.len() != n || rest != "") { failed(r, f"{name} has {all.len()} texts") } else { r }, .v = all };
+    }
+    Letter g = letter_at(b, i);
+    if (g.n == 0 || all.len() > n) { Str _s = o.finish(); return GotTexts { .r = failed(r, f"{name} is not text"), .v = all }; }
+    if (g.c == 0) { Str s = o.finish(); return texts_at(b, i + 1, n, StrBuf(), all.concat([s]), r, name); }
+    return texts_at(b, i + g.n, n, o.push(str_from_code(g.c)), all, r, name);
+}
+/// The `n` texts under this name.
+pub GotTexts load_texts(Reader r, Str name, Int n, Int most) {
+    GotBytes g = load_bytes(r, name, -1, most);
+    return if (g.r.why != "") { GotTexts { .r = g.r, .v = [] } } else { texts_at(g.v, 0, n, StrBuf(), [], g.r, name) };
+}
 
 Bool same(List(UInt(8)) a, List(UInt(8)) b, Int i) { return if (i >= a.len()) { true } else { if (a[i] != b[i]) { false } else { same(a, b, i + 1) } }; }
 

@@ -1,0 +1,233 @@
+// Clips made small: joints that do not move lose their tracks, turns are 48
+// bits, places and sizes 3 times 16 in a range, and a key that what lies around
+// it says as well is left out. How far off a track may be is counted at the skin:
+// the farther what it moves reaches, the less it may turn wrongly.
+import "gltf.resid";
+import "../engine/save.resid";
+import "../engine/looks.resid";
+
+/// How far a track may move the skin from where the file has it, in metres.
+pub Float clip_slack() { return 0.0001; }
+
+/// Clips as a Look holds them. Tracks and keys go on from one clip to the next.
+pub type Clips = { List(Int(32)) clips; List(Float(32)) lasts; List(Int(32)) tracks; List(Float(32)) ranges; List(Int(32)) keys; };
+
+// ─── Turns ─────────────────────────────────────────────────────────────
+
+// A turn in 48 bits: which of its four is largest (2) and the other three (15
+// each) as parts of the square root of a half.
+Float root_half() { return 0.70710678118654752; }
+Int fifteen(Float v) { return clamp((Int)(v / root_half() * 16383.0 + 16384.5), 0, 32767); }
+Float un_fifteen(Int v) { return ((Float)v - 16384.0) / 16383.0 * root_half(); }
+type Four = { Float x; Float y; Float z; Float w; };
+Four unit(Float x, Float y, Float z, Float w) {
+    Float l = sqrt(x * x + y * y + z * z + w * w);
+    return if (l > 0.0) { Four { .x = x / l, .y = y / l, .z = z / l, .w = w / l } } else { Four { .x = 0.0, .y = 0.0, .z = 0.0, .w = 1.0 } };
+}
+Int turn_bits(Four q) {
+    Float m = max(max(abs(q.x), abs(q.y)), max(abs(q.z), abs(q.w)));
+    Int big = if (abs(q.x) == m) { 0 } else { if (abs(q.y) == m) { 1 } else { if (abs(q.z) == m) { 2 } else { 3 } } };
+    Float g = if (big == 0) { q.x } else { if (big == 1) { q.y } else { if (big == 2) { q.z } else { q.w } } };
+    Float s = if (g < 0.0) { -1.0 } else { 1.0 };
+    Float a = if (big == 0) { q.y } else { q.x };
+    Float b = if (big <= 1) { q.z } else { q.y };
+    Float c = if (big == 3) { q.z } else { q.w };
+    return big << 45 | fifteen(a * s) << 30 | fifteen(b * s) << 15 | fifteen(c * s);
+}
+pub Four turn_of(Int v) {
+    Int big = v >> 45;
+    Float a = un_fifteen((v >> 30) & 32767);
+    Float b = un_fifteen((v >> 15) & 32767);
+    Float c = un_fifteen(v & 32767);
+    Float g = sqrt(max(0.0, 1.0 - a * a - b * b - c * c));
+    return if (big == 0) { Four { .x = g, .y = a, .z = b, .w = c } } else { if (big == 1) { Four { .x = a, .y = g, .z = b, .w = c } } else { if (big == 2) { Four { .x = a, .y = b, .z = g, .w = c } } else { Four { .x = a, .y = b, .z = c, .w = g } } } };
+}
+
+// ─── How far a node reaches ────────────────────────────────────────────
+
+/// For each node, how much larger it makes what hangs on it, and how far that
+/// reaches from it, both as it stands and in metres.
+pub type Reach = { List(Float) size; List(Float) far; };
+Float hypot3(Float x, Float y, Float z) { return sqrt(x * x + y * y + z * z); }
+List(Float) sizes(List(Int(32)) up, List(Float(32)) stands, Int i, List(Float) o) {
+    if (i * 3 >= up.len()) { return o; }
+    Int p = (Int)up[i * 3];
+    Float s = max(abs((Float)stands[i * 10 + 7]), max(abs((Float)stands[i * 10 + 8]), abs((Float)stands[i * 10 + 9])));
+    return sizes(up, stands, i + 1, o.concat([if (p < 0) { s } else { s * o[p] }]));
+}
+Float farthest_in(List(Float(32)) m, Int at, List(Float(32)) p, Int i, Int to, Float o) {
+    if (i >= to) { return o; }
+    Float x = (Float)p[i];
+    Float y = (Float)p[i + 1];
+    Float z = (Float)p[i + 2];
+    Float a = (Float)m[at] * x + (Float)m[at + 4] * y + (Float)m[at + 8] * z + (Float)m[at + 12];
+    Float b = (Float)m[at + 1] * x + (Float)m[at + 5] * y + (Float)m[at + 9] * z + (Float)m[at + 13];
+    Float c = (Float)m[at + 2] * x + (Float)m[at + 6] * y + (Float)m[at + 10] * z + (Float)m[at + 14];
+    return farthest_in(m, at, p, i + 3, to, max(o, hypot3(a, b, c)));
+}
+// Each joint's own skin: `far` for a skin's joints from the corners they hold.
+List(Float) skin_reach(Surface s, Skin k, List(Float) size, List(Int(32)) at_node, Int i, List(Float) far) {
+    if (i >= s.weights.len()) { return far; }
+    if (!((Float)s.weights[i] > 0.0)) { return skin_reach(s, k, size, at_node, i + 1, far); }
+    Int j = (Int)s.joints[i];
+    Int c = i / 4 % s.corners * 3;
+    Int n = (Int)at_node[k.joints[j]];
+    Float d = farthest_in(k.into, j * 16, s.at, c, c + 3, 0.0) * size[n];
+    return skin_reach(s, k, size, at_node, i + 1, if (d > far[n]) { far.with(n, d) } else { far });
+}
+List(Float) surfaces_reach(Model m, Int node, Int skin, List(Float) size, List(Int(32)) at_node, Int i, Int to, List(Float) far) {
+    if (i >= to) { return far; }
+    Surface s = m.parts[i];
+    if (skin >= 0) { return surfaces_reach(m, node, skin, size, at_node, i + 1, to, skin_reach(s, m.skins[skin], size, at_node, 0, far)); }
+    List(Float(32)) one = [(Float(32))1.0, (Float(32))0.0, (Float(32))0.0, (Float(32))0.0, (Float(32))0.0, (Float(32))1.0, (Float(32))0.0, (Float(32))0.0, (Float(32))0.0, (Float(32))0.0, (Float(32))1.0, (Float(32))0.0, (Float(32))0.0, (Float(32))0.0, (Float(32))0.0, (Float(32))1.0];
+    Float d = farthest_in(one, 0, s.at, 0, s.at.len(), 0.0) * size[node];
+    return surfaces_reach(m, node, skin, size, at_node, i + 1, to, far.with(node, max(d, far[node])));
+}
+List(Float) own_reach(Model m, List(Int(32)) up, List(Float) size, List(Int(32)) at_node, Int i, List(Float) far) {
+    if (i * 3 >= up.len()) { return far; }
+    Int h = (Int)up[i * 3 + 1];
+    if (h < 0) { return own_reach(m, up, size, at_node, i + 1, far); }
+    return own_reach(m, up, size, at_node, i + 1, surfaces_reach(m, i, (Int)up[i * 3 + 2], size, at_node, if (h == 0) { 0 } else { m.meshes[h - 1] }, m.meshes[h], far));
+}
+List(Float) handed_up(List(Int(32)) up, List(Float(32)) stands, List(Float) size, Int i, List(Float) far) {
+    if (i < 0) { return far; }
+    Int p = (Int)up[i * 3];
+    if (p < 0) { return handed_up(up, stands, size, i - 1, far); }
+    Float d = hypot3((Float)stands[i * 10], (Float)stands[i * 10 + 1], (Float)stands[i * 10 + 2]) * size[p] + far[i];
+    return handed_up(up, stands, size, i - 1, if (d > far[p]) { far.with(p, d) } else { far });
+}
+/// `up` and `stands` are a Look's nodes; `at_node` where each of the file's went.
+pub Reach reach_of(Model m, List(Int(32)) up, List(Float(32)) stands, List(Int(32)) at_node) {
+    List(Float) size = sizes(up, stands, 0, []);
+    List(Float) none = [];
+    Int n = up.len() / 3;
+    return Reach { .size = size, .far = handed_up(up, stands, size, n - 1, own_reach(m, up, size, at_node, 0, none.grow(n, 0.0))) };
+}
+
+// ─── Fewer keys ────────────────────────────────────────────────────────
+
+// A track's keys as they will be: `v` 4 numbers each, read back from `bits`.
+type Kept = { List(Int) bits; List(Float) v; List(Float) low; List(Float) step; };
+type Lines = { List(Float) low; List(Float) high; };
+Lines bounds(List(Float(32)) v, Int i, Float a0, Float a1, Float a2, Float b0, Float b1, Float b2) {
+    if (i >= v.len()) { return Lines { .low = [a0, a1, a2], .high = [b0, b1, b2] }; }
+    Float x = (Float)v[i];
+    Float y = (Float)v[i + 1];
+    Float z = (Float)v[i + 2];
+    return bounds(v, i + 3, min(a0, x), min(a1, y), min(a2, z), max(b0, x), max(b1, y), max(b2, z));
+}
+Int sixteen_of(Float v, Float low, Float step) { return if (step > 0.0) { clamp((Int)((v - low) / step + 0.5), 0, 65535) } else { 0 }; }
+Kept three_kept(List(Float(32)) v, List(Float) low, List(Float) step, Int i, ListBuf(Int) b, ListBuf(Float) o) {
+    if (i >= v.len()) { return Kept { .bits = b.finish(), .v = o.finish(), .low = low, .step = step }; }
+    Int x = sixteen_of((Float)v[i], low[0], step[0]);
+    Int y = sixteen_of((Float)v[i + 1], low[1], step[1]);
+    Int z = sixteen_of((Float)v[i + 2], low[2], step[2]);
+    return three_kept(v, low, step, i + 3, b.push(x << 32 | y << 16 | z), o.push(low[0] + step[0] * (Float)x).push(low[1] + step[1] * (Float)y).push(low[2] + step[2] * (Float)z).push(0.0));
+}
+Kept turns_kept(List(Float(32)) v, Int i, ListBuf(Int) b, ListBuf(Float) o) {
+    if (i >= v.len()) { return Kept { .bits = b.finish(), .v = o.finish(), .low = [0.0, 0.0, 0.0], .step = [0.0, 0.0, 0.0] }; }
+    Int t = turn_bits(unit((Float)v[i], (Float)v[i + 1], (Float)v[i + 2], (Float)v[i + 3]));
+    Four q = turn_of(t);
+    return turns_kept(v, i + 4, b.push(t), o.push(q.x).push(q.y).push(q.z).push(q.w));
+}
+Float in32(Float v) { return (Float)((Float(32))v); }
+Kept kept(Track t) {
+    if (t.what == 1) { return turns_kept(t.to, 0, ListBuf(), ListBuf()); }
+    Float big = 1000000000000000000.0 * 1000000000000000000.0 * 1000.0;
+    Lines b = bounds(t.to, 0, big, big, big, 0.0 - big, 0.0 - big, 0.0 - big);
+    return three_kept(t.to, b.low, [in32((b.high[0] - b.low[0]) / 65535.0), in32((b.high[1] - b.low[1]) / 65535.0), in32((b.high[2] - b.low[2]) / 65535.0)], 0, ListBuf(), ListBuf());
+}
+
+// How far the file's key `k` is from these four, squared: for turns the sine of
+// half the angle between, for the rest a length.
+Float off_key(Track t, Int k, Float x, Float y, Float z, Float w) {
+    if (t.what != 1) {
+        Float a = (Float)t.to[k * 3] - x;
+        Float b = (Float)t.to[k * 3 + 1] - y;
+        Float c = (Float)t.to[k * 3 + 2] - z;
+        return a * a + b * b + c * c;
+    }
+    Four q = unit((Float)t.to[k * 4], (Float)t.to[k * 4 + 1], (Float)t.to[k * 4 + 2], (Float)t.to[k * 4 + 3]);
+    Float d = q.x * x + q.y * y + q.z * z + q.w * w;
+    return max(0.0, 1.0 - d * d / (x * x + y * y + z * z + w * w));
+}
+// Whether the keys between `i` and `j` lie on the way from one to the other.
+Bool on_way(Track t, Kept q, Int i, Int j, Int k, Float s, Float most) {
+    if (k >= j) { return true; }
+    Float f = if (t.jump) { 0.0 } else { ((Float)t.when[k] - (Float)t.when[i]) / ((Float)t.when[j] - (Float)t.when[i]) };
+    Float a = 1.0 - f;
+    Float b = f * s;
+    if (off_key(t, k, q.v[i * 4] * a + q.v[j * 4] * b, q.v[i * 4 + 1] * a + q.v[j * 4 + 1] * b, q.v[i * 4 + 2] * a + q.v[j * 4 + 2] * b, q.v[i * 4 + 3] * a + q.v[j * 4 + 3] * b) > most) { return false; }
+    return on_way(t, q, i, j, k + 1, s, most);
+}
+Bool straight(Track t, Kept q, Int i, Int j, Float most) {
+    Float d = q.v[i * 4] * q.v[j * 4] + q.v[i * 4 + 1] * q.v[j * 4 + 1] + q.v[i * 4 + 2] * q.v[j * 4 + 2] + q.v[i * 4 + 3] * q.v[j * 4 + 3];
+    return on_way(t, q, i, j, i + 1, if (t.what == 1 && d < 0.0) { -1.0 } else { 1.0 }, most);
+}
+// The farthest key that `i` can go straight to: twice as far each time, then
+// halving what is left.
+Int doubled(Track t, Kept q, Int i, Int by, Int n, Float most) { return if (i + by * 2 <= n && straight(t, q, i, i + by * 2, most)) { doubled(t, q, i, by * 2, n, most) } else { by }; }
+Int halved(Track t, Kept q, Int i, Int lo, Int hi, Float most) {
+    if (lo + 1 >= hi) { return lo; }
+    Int m = (lo + hi) / 2;
+    return if (straight(t, q, i, m, most)) { halved(t, q, i, m, hi, most) } else { halved(t, q, i, lo, m, most) };
+}
+List(Int) needed(Track t, Kept q, Int i, Float most, List(Int) o) {
+    Int n = t.when.len() - 1;
+    if (i >= n) { return o; }
+    Int by = doubled(t, q, i, 1, n, most);
+    Int j = halved(t, q, i, i + by, min(i + by * 2, n + 1), most);
+    return needed(t, q, j, most, o.concat([j]));
+}
+// Whether every key is what `x y z w` is.
+Bool all_same(Track t, Int k, Float x, Float y, Float z, Float w, Float most) {
+    if (k >= t.when.len()) { return true; }
+    if (off_key(t, k, x, y, z, w) > most) { return false; }
+    return all_same(t, k + 1, x, y, z, w, most);
+}
+
+Int sixteen_time(Float t, Float last) { return if (last > 0.0) { clamp((Int)(t / last * 65535.0 + 0.5), 0, 65535) } else { 0 }; }
+List(Int(32)) key_words(Track t, Kept q, List(Int) keys, Float last, Int i, ListBuf(Int(32)) o) {
+    if (i >= keys.len()) { return o.finish(); }
+    Int b = q.bits[keys[i]];
+    return key_words(t, q, keys, last, i + 1, o.push(halves(sixteen_time((Float)t.when[keys[i]], last), b >> 32)).push(word(b)));
+}
+List(Int(32)) shape_words(Track t, Float last, Int k, Int i, ListBuf(Int(32)) o) {
+    if (k >= t.when.len()) { return o.finish(); }
+    if (i < 0) { return shape_words(t, last, k, 0, o.push((Int(32))sixteen_time((Float)t.when[k], last))); }
+    if (i >= t.ways) { return shape_words(t, last, k + 1, -1, o); }
+    return shape_words(t, last, k, i + 1, o.push(word(float_bits(t.to[k * t.ways + i]))));
+}
+
+Float last_time(List(Track) t, Int i, Float o) { if (i >= t.len()) { return o; } return last_time(t, i + 1, max(o, (Float)t[i].when[t[i].when.len() - 1])); }
+Clips track(Clips c, Track t, Int node, Float last, List(Float(32)) stands, Reach r) {
+    Int row = t.what + (if (t.jump) { 4 } else { 0 });
+    if (t.what == 3) {
+        List(Int(32)) w = shape_words(t, last, 0, -1, ListBuf());
+        return Clips { .clips = c.clips, .lasts = c.lasts, .tracks = c.tracks.concat([(Int(32))node, (Int(32))row, (Int(32))t.ways, (Int(32))c.keys.len(), (Int(32))t.when.len()]), .ranges = c.ranges.grow(6, 0.0), .keys = c.keys.concat(w) };
+    }
+    Float size = max(r.size[node], 0.000001);
+    // a joint that holds nothing still counts a millimetre
+    Float far = max(r.far[node], 0.001);
+    Float above = max(size / max(max(abs((Float)stands[node * 10 + 7]), max(abs((Float)stands[node * 10 + 8]), abs((Float)stands[node * 10 + 9]))), 0.000001), 0.000001);
+    Float slack = if (t.what == 0) { clip_slack() / above } else { if (t.what == 1) { min(clip_slack() / far / 2.0, 0.1) } else { clip_slack() / far } };
+    Float most = slack * slack;
+    Int at = node * 10 + (if (t.what == 0) { 0 } else { if (t.what == 1) { 3 } else { 7 } });
+    if (all_same(t, 0, (Float)stands[at], (Float)stands[at + 1], (Float)stands[at + 2], if (t.what == 1) { (Float)stands[at + 3] } else { 0.0 }, most)) { return c; }
+    Kept q = kept(t);
+    List(Int) keys = if (all_same(t, 0, q.v[0], q.v[1], q.v[2], q.v[3], most)) { [0] } else { needed(t, q, 0, most, [0]) };
+    return Clips { .clips = c.clips, .lasts = c.lasts, .tracks = c.tracks.concat([(Int(32))node, (Int(32))row, (Int(32))t.ways, (Int(32))c.keys.len(), (Int(32))keys.len()]),
+        .ranges = c.ranges.concat([(Float(32))q.low[0], (Float(32))q.low[1], (Float(32))q.low[2], (Float(32))q.step[0], (Float(32))q.step[1], (Float(32))q.step[2]]), .keys = c.keys.concat(key_words(t, q, keys, last, 0, ListBuf())) };
+}
+Clips clip_tracks(Clips c, List(Track) t, Int i, List(Int(32)) at_node, Float last, List(Float(32)) stands, Reach r) {
+    if (i >= t.len()) { return c; }
+    return clip_tracks(track(c, t[i], (Int)at_node[t[i].node], last, stands, r), t, i + 1, at_node, last, stands, r);
+}
+/// All of a model's clips.
+pub Clips clips_kept(List(Clip) all, Int i, List(Int(32)) at_node, List(Float(32)) stands, Reach r, Clips c) {
+    if (i >= all.len()) { return c; }
+    Float last = in32(last_time(all[i].tracks, 0, 0.0));
+    Int first = c.tracks.len() / 5;
+    Clips d = clip_tracks(c, all[i].tracks, 0, at_node, last, stands, r);
+    return clips_kept(all, i + 1, at_node, stands, r, Clips { .clips = d.clips.concat([(Int(32))first, (Int(32))(d.tracks.len() / 5 - first)]), .lasts = d.lasts.concat([(Float(32))last]), .tracks = d.tracks, .ranges = d.ranges, .keys = d.keys });
+}

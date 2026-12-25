@@ -75,6 +75,22 @@ if "$RESIDC" "$PWD/bake/cluster.resid" -o "$W/cluster" > "$W/log" 2>&1; then
     SUMS=tests/bake/clusters.txt python3 -I tests/bake/clusters.py "$W/cluster" "$W"/shapes/*.glb > "$W/log" 2>&1 && ok || { bad "a surface's clusters are wrong"; cat "$W/log"; }
 else bad "bake/cluster does not build"; tail -20 "$W/log"; fi
 
+# The baker as a whole: small models that have everything it keeps, against
+# their files; the same bytes as ever, for a PC and for Android; a second run
+# that bakes nothing; and what the game reads of all that, damaged.
+if "$RESIDC" "$PWD/bake/bake.resid" -o "$W/bake" > "$W/log" 2>&1 && "$RESIDC" "$PWD/bake/read.resid" -o "$W/read" > "$W/log" 2>&1; then
+    cp -r tests/bake/whole "$W/one"; cp tests/bake/files/{few.ttf,curves.svg,runs.hdr,grey.jpg} $(ls tests/bake/files/*.ogg | grep -v /x_ | head -2) "$W/one"
+    for t in pc android; do
+        "$W/bake" "$W/one" "$W/$t" $t > "$W/log" 2>&1 || { bad "the baker"; cat "$W/log"; }
+        grep "^$t	" tests/bake/baked.txt | cut -f2- | cmp - "$W/$t/names" > "$W/log" 2>&1 && ok || { bad "baked for $t: other bytes"; cat "$W/log"; }
+    done
+    python3 -I tests/bake/models_check.py "$W/one" "$W/pc" > "$W/log" 2>&1 && ok || { bad "a baked model is far from its file"; cat "$W/log"; }
+    "$W/bake" tests/bake/files "$W/pc" > "$W/log" 2>&1; tail -1 "$W/log" | grep -q "^46 baked, 36 refused" && ok || { bad "the baker takes or refuses other files"; cat "$W/log"; }
+    touch "$W/then"; "$W/bake" "$W/one" "$W/pc" > "$W/log" 2>&1; [ -z "$(find "$W/pc" -newer "$W/then" -type f ! -name names)" ] && ok || bad "the baker bakes again what it has"
+    cp "$W"/android/????????????????* "$W/pc/"
+    python3 -I tests/bake/packs_fuzz.py "$W/read" "$W/pc" 100 > "$W/log" 2>&1 && ok || { bad "a damaged pack"; cat "$W/log"; }
+else bad "bake/bake or bake/read does not build"; tail -20 "$W/log"; fi
+
 # Where the compiler may copy a list or a record of the engine or the game
 # rather than write into it. A new line here is a column that something keeps
 # alive (DESIGN.md §24).

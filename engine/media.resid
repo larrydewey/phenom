@@ -1,0 +1,107 @@
+// Sounds, fonts and icons as the baker writes them: files of columns like a
+// save (save.resid), read as strictly.
+import "save.resid";
+
+/// A sound, packed as Vorbis: packet p is b[at[p]..at[p + 1]], and `head` and
+/// `setup` open it (vorbis_open). `length`: samples in each of `ways` channels.
+pub type Voice = { Int ways; Int rate; Int length; List(UInt(8)) head; List(UInt(8)) setup; List(Int(32)) at; List(UInt(8)) b; };
+pub List(UInt(8)) voice_bytes(Voice v) {
+    ListBuf(UInt(8)) o = save_int(save_int(save_int(save_int(save_start(8), "phenom sound", 1), "ways", v.ways), "rate", v.rate), "length", v.length);
+    return save_bytes(save_small(save_bytes(save_bytes(o, "head", v.head), "setup", v.setup), "at", v.at), "packets", v.b).finish();
+}
+// Whether these numbers never fall, from `low` to `high`.
+Bool climbs(List(Int(32)) v, Int i, Int low, Int high) {
+    if (i >= v.len()) { return true; }
+    if ((Int)v[i] < low || (Int)v[i] > high) { return false; }
+    return climbs(v, i + 1, (Int)v[i], high);
+}
+Bool ends_at(List(Int(32)) v, Int n) { return if (v.len() == 0) { n == 0 } else { (Int)v[v.len() - 1] == n }; }
+pub Result(Voice, Str) voice_read(List(UInt(8)) f) {
+    GotInt v = load_int(load_start(f, 8), "phenom sound", 1, 1);
+    GotInt ways = load_int(v.r, "ways", 1, 8);
+    GotInt rate = load_int(ways.r, "rate", 8000, 192000);
+    GotInt length = load_int(rate.r, "length", 0, 4294967295);
+    GotBytes head = load_bytes(length.r, "head", -1, 1024);
+    GotBytes setup = load_bytes(head.r, "setup", -1, 16777216);
+    GotSmall at = load_small(setup.r, "at", -1, 268435456, 0, 2147483647);
+    GotBytes b = load_bytes(at.r, "packets", -1, 2147483647);
+    Str why = load_end(b.r);
+    if (why != "") { return Err(why); }
+    if (!climbs(at.v, 0, 0, b.v.len()) || at.v.len() < 1 || !ends_at(at.v, b.v.len())) { return Err("a packet is not where it should be"); }
+    return Ok(Voice { .ways = ways.v, .rate = rate.v, .length = length.v, .head = head.v, .setup = setup.v, .at = at.v, .b = b.v });
+}
+
+/// A font: outlines as closed rings of points, on the curve or a control point
+/// of a quadratic one. Glyph g has rings first[g] to first[g + 1], ring r ends
+/// before point ends[r], and glyph 0 is for what is missing. `codes` rise, and
+/// `glyphs` says each one's; `pairs` rise: left glyph * 65,536 + right, and
+/// `nearer` how much the pen moves besides. All in parts of 1/`units`.
+pub type Letters = { Int units; Int up; Int down; Int gap; List(Int(32)) codes; List(Int(32)) glyphs; List(Int(32)) moves; List(Int(32)) first; List(Int(32)) ends; List(Float(32)) xy; List(UInt(8)) on; List(Int) pairs; List(Int(32)) nearer; };
+pub List(UInt(8)) letters_bytes(Letters f) {
+    ListBuf(UInt(8)) a = save_int(save_int(save_int(save_int(save_int(save_start(14), "phenom font", 1), "units", f.units), "up", f.up), "down", f.down), "gap", f.gap);
+    ListBuf(UInt(8)) b = save_small(save_small(save_small(save_small(save_small(a, "codes", f.codes), "glyphs", f.glyphs), "moves", f.moves), "first", f.first), "ends", f.ends);
+    return save_small(save_ints(save_bytes(save_floats(b, "points", f.xy), "on", f.on), "pairs", f.pairs), "nearer", f.nearer).finish();
+}
+Bool below(List(Int(32)) v, Int i, Int n) { if (i >= v.len()) { return true; } if ((Int)v[i] >= n) { return false; } return below(v, i + 1, n); }
+Bool rises(List(Int(32)) v, Int i) { if (i >= v.len()) { return true; } if (v[i - 1] >= v[i]) { return false; } return rises(v, i + 1); }
+Bool pairs_rise(List(Int) v, Int i, Int glyphs, Int before) {
+    if (i >= v.len()) { return true; }
+    if (v[i] <= before || v[i] >> 16 >= glyphs || (v[i] & 65535) >= glyphs) { return false; }
+    return pairs_rise(v, i + 1, glyphs, v[i]);
+}
+pub Result(Letters, Str) letters_read(List(UInt(8)) f) {
+    Int most = 16777216;
+    GotInt v = load_int(load_start(f, 14), "phenom font", 1, 1);
+    GotInt units = load_int(v.r, "units", 1, 65535);
+    GotInt up = load_int(units.r, "up", -65536, 65536);
+    GotInt down = load_int(up.r, "down", -65536, 65536);
+    GotInt gap = load_int(down.r, "gap", -65536, 65536);
+    GotSmall codes = load_small(gap.r, "codes", -1, most, 0, 1114111);
+    GotSmall glyphs = load_small(codes.r, "glyphs", codes.v.len(), most, 0, 65535);
+    GotSmall moves = load_small(glyphs.r, "moves", -1, 65536, -65536, 65536);
+    Int n = moves.v.len();
+    GotSmall first = load_small(moves.r, "first", n + 1, 65537, 0, most);
+    GotSmall ends = load_small(first.r, "ends", -1, most, 0, most);
+    GotFloats xy = load_floats(ends.r, "points", -1, most, 1000000.0);
+    GotBytes on = load_bytes(xy.r, "on", xy.v.len() / 2, most);
+    GotInts pairs = load_ints(on.r, "pairs", -1, most);
+    GotSmall nearer = load_small(pairs.r, "nearer", pairs.v.len(), most, -65536, 65536);
+    Str why = load_end(nearer.r);
+    if (why != "") { return Err(why); }
+    if (n < 1 || !rises(codes.v, 1) || !below(glyphs.v, 0, n)) { return Err("a letter has no glyph"); }
+    if (!climbs(first.v, 0, 0, ends.v.len()) || !ends_at(first.v, ends.v.len()) || !climbs(ends.v, 0, 0, on.v.len()) || !ends_at(ends.v, on.v.len()) || xy.v.len() != on.v.len() * 2) { return Err("a ring is not where it should be"); }
+    if (!pairs_rise(pairs.v, 0, n, -1)) { return Err("a pair is out of place"); }
+    return Ok(Letters { .units = units.v, .up = up.v, .down = down.v, .gap = gap.v, .codes = codes.v, .glyphs = glyphs.v, .moves = moves.v, .first = first.v, .ends = ends.v, .xy = xy.v, .on = on.v, .pairs = pairs.v, .nearer = nearer.v });
+}
+
+/// An icon: `frame` is left, top, width and height; `layers`, 4 a row from below
+/// up: the colour (red, green, blue in the low 24 bits), 1 when inside is told by
+/// odd and even, its first ring, and how many. Ring r is a first point and then
+/// cubic curves of three points each, from point ends[r - 1] to ends[r].
+pub type Drawing = { List(Float(32)) frame; List(Int(32)) layers; List(Int(32)) ends; List(Float(32)) xy; };
+pub List(UInt(8)) drawing_bytes(Drawing d) {
+    return save_floats(save_small(save_small(save_floats(save_int(save_start(5), "phenom icon", 1), "frame", d.frame), "layers", d.layers), "ends", d.ends), "points", d.xy).finish();
+}
+Bool layers_fit(List(Int(32)) l, Int rings, Int i, Int next) {
+    if (i >= l.len()) { return next == rings; }
+    if ((Int)l[i] > 16777215 || (Int)l[i + 1] > 1 || (Int)l[i + 2] != next || next + (Int)l[i + 3] > rings) { return false; }
+    return layers_fit(l, rings, i + 4, next + (Int)l[i + 3]);
+}
+Bool ring_ends(List(Int(32)) e, Int i, Int before) {
+    if (i >= e.len()) { return true; }
+    if (((Int)e[i] - before) % 3 != 1) { return false; }
+    return ring_ends(e, i + 1, (Int)e[i]);
+}
+pub Result(Drawing, Str) drawing_read(List(UInt(8)) f) {
+    Int most = 16777216;
+    GotInt v = load_int(load_start(f, 5), "phenom icon", 1, 1);
+    GotFloats frame = load_floats(v.r, "frame", 4, 4, 1000000.0);
+    GotSmall layers = load_small(frame.r, "layers", -1, most, 0, most);
+    GotSmall ends = load_small(layers.r, "ends", -1, most, 0, most);
+    GotFloats xy = load_floats(ends.r, "points", -1, most, 1000000000.0);
+    Str why = load_end(xy.r);
+    if (why != "") { return Err(why); }
+    if (layers.v.len() % 4 != 0 || !layers_fit(layers.v, ends.v.len(), 0, 0)) { return Err("a layer is wrong"); }
+    if (!climbs(ends.v, 0, 0, most) || !ring_ends(ends.v, 0, 0) || !ends_at(ends.v, xy.v.len() / 2) || xy.v.len() % 2 != 0) { return Err("a ring is not where it should be"); }
+    return Ok(Drawing { .frame = frame.v, .layers = layers.v, .ends = ends.v, .xy = xy.v });
+}

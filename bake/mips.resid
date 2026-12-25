@@ -10,8 +10,10 @@ import "fmath.resid";
 import "image.resid";
 import "fit.resid";
 
-pub type Holds = Colours | Normals | Numbers;
-Int kind_of(Holds h) { return match h { Colours => 0, Normals => 1, Numbers => 2 }; }
+/// Colours, whose fourth is their cover; colours whose fourth is any number;
+/// arrows; numbers.
+pub type Holds = Colours | Shiny | Normals | Numbers;
+Int kind_of(Holds h) { return match h { Colours => 0, Normals => 1, Numbers => 2, Shiny => 3 }; }
 
 type Level = { Int wide; Int high; List(Float(32)) v; };
 
@@ -47,8 +49,8 @@ List(Float(32)) opened(Light t, Image m, Int kind, Int i, ListBuf(Float(32)) o) 
     Int c = i % m.ways;
     Int v = (Int)m.px[i];
     Bool last = covers(m.ways) && c == m.ways - 1;
-    if (kind == 0 && !last) {
-        Float(32) k = if (covers(m.ways)) { (Float(32))m.px[i - c + m.ways - 1] * (Float(32))0.003921569 + faint() } else { (Float(32))1.0 };
+    if ((kind == 0 || kind == 3) && !last) {
+        Float(32) k = if (kind == 0 && covers(m.ways)) { (Float(32))m.px[i - c + m.ways - 1] * (Float(32))0.003921569 + faint() } else { (Float(32))1.0 };
         return opened(t, m, kind, i + 1, o.push(t.of_number[v] * k));
     }
     return opened(t, m, kind, i + 1, o.push(if (kind == 1 && !last) { (Float(32))v * (Float(32))0.007843138 - (Float(32))1.0 } else { (Float(32))v * (Float(32))0.003921569 }));
@@ -72,8 +74,8 @@ List(UInt(8)) closed(Light t, Level l, Int ways, Int kind, Float(32) more, Int a
     if (at >= l.v.len()) { return o.finish(); }
     Int n = if (covers(ways)) { ways - 1 } else { ways };
     Float(32) a = if (covers(ways)) { l.v[at + n] } else { (Float(32))1.0 };
-    Float(32) k = if (covers(ways)) { (Float(32))1.0 / (a + faint()) } else { (Float(32))1.0 };
-    ListBuf(UInt(8)) p = if (kind == 0) { coloured(t, l.v, at, 0, n, k, o) } else { if (kind == 1 && n == 3) { arrow(l.v, at, o) } else { plain(l.v, at, 0, n, o) } };
+    Float(32) k = if (kind == 0 && covers(ways)) { (Float(32))1.0 / (a + faint()) } else { (Float(32))1.0 };
+    ListBuf(UInt(8)) p = if (kind == 0 || kind == 3) { coloured(t, l.v, at, 0, n, k, o) } else { if (kind == 1 && n == 3) { arrow(l.v, at, o) } else { plain(l.v, at, 0, n, o) } };
     return closed(t, l, ways, kind, more, at + ways, if (covers(ways)) { p.push(byte(a * more)) } else { p });
 }
 
