@@ -1,0 +1,229 @@
+// TrueType: the letters' outlines, how far each moves the pen, and which
+// pairs stand closer. Reading is total. Not read: hints, which nothing here
+// uses, and GPOS and GSUB (scripts that need them are later work, DESIGN.md
+// §19).
+import "../engine/bytes.resid";
+
+/// Outlines are closed rings of points, `on` the curve or a control point of
+/// a quadratic one (between two of those lies one on it). Glyph g has rings
+/// first[g] to first[g + 1]; ring r ends before point ends[r]. Glyph 0 is for
+/// what is missing. `codes` rise; `glyphs` says each one's. `pairs` rise too:
+/// left glyph * 65536 + right, and `nearer` how much the pen moves besides.
+pub type Font = { Int units; Int up; Int down; Int gap; List(Int(32)) codes; List(Int(32)) glyphs; List(Int(32)) moves; List(Int(32)) first; List(Int(32)) ends; List(Float(32)) xy; List(Bool) on; List(Int) pairs; List(Int(32)) nearer; };
+
+Int most_points() { return 4194304; }
+
+Int two(List(UInt(8)) b, Int at) { return if (at >= 0 && at + 2 <= b.len()) { ((Int)b[at] << 8) | (Int)b[at + 1] } else { 0 }; }
+Int stwo(List(UInt(8)) b, Int at) { return signed(two(b, at), 2); }
+Int four(List(UInt(8)) b, Int at) { return (two(b, at) << 16) | two(b, at + 2); }
+
+/// A table's place in the file; `n` 0 when there is none.
+type Table = { Int at; Int n; };
+Table table_of(List(UInt(8)) b, Int name, Int i, Int n) {
+    if (i >= n) { return Table { .at = 0, .n = 0 }; }
+    Int e = 12 + i * 16;
+    if (four(b, e) != name) { return table_of(b, name, i + 1, n); }
+    Int at = four(b, e + 8);
+    Int len = four(b, e + 12);
+    return if (at + len > b.len()) { Table { .at = 0, .n = 0 } } else { Table { .at = at, .n = len } };
+}
+
+// ─── Outlines ──────────────────────────────────────────────────────────
+
+type Rings = { List(Int(32)) ends; List(Float(32)) xy; List(Bool) on; Str why; };
+Rings bad(Rings r, Str why) { return Rings { .ends = r.ends, .xy = r.xy, .on = r.on, .why = why }; }
+
+// The points' flags, written out one for each.
+type Flags = { List(UInt(8)) f; Int at; };
+Flags flags(List(UInt(8)) b, Int at, Int stop, Int n, List(UInt(8)) o) {
+    if (o.len() >= n) { return Flags { .f = o, .at = at }; }
+    if (at >= stop) { return Flags { .f = [], .at = -1 }; }
+    Int v = (Int)b[at];
+    if ((v & 8) == 0) { return flags(b, at + 1, stop, n, o.concat([b[at]])); }
+    if (at + 1 >= stop || o.len() + 1 + (Int)b[at + 1] > n) { return Flags { .f = [], .at = -1 }; }
+    return flags(b, at + 2, stop, n, o.grow(1 + (Int)b[at + 1], b[at]));
+}
+// One coordinate of every point. `short`: the flag for one byte, `same` the
+// one for its sign, or for no change.
+type Coords = { List(Int(32)) v; Int at; };
+Coords coords(List(UInt(8)) b, Int at, Int stop, List(UInt(8)) f, Int short, Int same, Int i, Int now, ListBuf(Int(32)) o) {
+    if (i >= f.len()) { return Coords { .v = o.finish(), .at = at }; }
+    Int g = (Int)f[i];
+    Bool one = (g & short) != 0;
+    Bool flag = (g & same) != 0;
+    Int n = if (one) { 1 } else { if (flag) { 0 } else { 2 } };
+    if (at + n > stop) { return Coords { .v = o.finish(), .at = -1 }; }
+    Int d = if (one) { if (flag) { (Int)b[at] } else { 0 - (Int)b[at] } } else { if (flag) { 0 } else { stwo(b, at) } };
+    return coords(b, at + n, stop, f, short, same, i + 1, now + d, o.push((Int(32))(now + d)));
+}
+
+/// Where a part of a letter goes: x' = a x + c y + e, y' = b x + d y + f.
+type Place = { Float a; Float b; Float c; Float d; Float e; Float f; };
+Place inside(Place o, Place i) {
+    return Place { .a = o.a * i.a + o.c * i.b, .b = o.b * i.a + o.d * i.b, .c = o.a * i.c + o.c * i.d, .d = o.b * i.c + o.d * i.d, .e = o.a * i.e + o.c * i.f + o.e, .f = o.b * i.e + o.d * i.f + o.f };
+}
+List(Float(32)) placed(List(Int(32)) x, List(Int(32)) y, Place p, Int i, List(Float(32)) o) {
+    if (i >= x.len()) { return o; }
+    Float u = (Float)(Int)x[i];
+    Float v = (Float)(Int)y[i];
+    return placed(x, y, p, i + 1, o.concat([(Float(32))(p.a * u + p.c * v + p.e), (Float(32))(p.b * u + p.d * v + p.f)]));
+}
+List(Bool) ons(List(UInt(8)) f, Int i, List(Bool) o) { if (i >= f.len()) { return o; } return ons(f, i + 1, o.concat([((Int)f[i] & 1) == 1])); }
+// The rings' ends, or -1 in the last when they do not rise.
+List(Int(32)) ring_ends(List(UInt(8)) b, Int at, Int i, Int n, Int last, Int base, List(Int(32)) o) {
+    if (i >= n) { return o; }
+    Int e = two(b, at + i * 2);
+    if (e <= last && i > 0) { return o.concat([(Int(32))-1]); }
+    return ring_ends(b, at, i + 1, n, e, base, o.concat([(Int(32))(base + e + 1)]));
+}
+
+/// The tables a letter is made from.
+type Shapes = { Table glyf; Table loca; Bool wide; Int count; };
+Int start_of(List(UInt(8)) b, Shapes s, Int g) { return if (s.wide) { four(b, s.loca.at + g * 4) } else { two(b, s.loca.at + g * 2) * 2 }; }
+
+Rings glyph(List(UInt(8)) b, Shapes s, Int g, Place p, Int depth, Rings r) {
+    if (r.why != "") { return r; }
+    if (g >= s.count) { return bad(r, "a letter is made of one that is not there"); }
+    Int at = s.glyf.at + start_of(b, s, g);
+    Int stop = s.glyf.at + start_of(b, s, g + 1);
+    if (stop == at) { return r; }
+    if (at + 10 > stop || stop > s.glyf.at + s.glyf.n) { return bad(r, f"letter {g} is cut"); }
+    Int n = stwo(b, at);
+    if (n < 0) { return if (depth >= 6) { bad(r, "letters are made of letters without end") } else { made(b, s, p, depth, at + 10, stop, r) }; }
+    if (n == 0) { return r; }
+    if (at + 12 + n * 2 > stop) { return bad(r, f"letter {g} is cut"); }
+    Int base = r.on.len();
+    List(Int(32)) ends = ring_ends(b, at + 10, 0, n, -1, base, r.ends);
+    Int points = (Int)ends[ends.len() - 1] - base;
+    if (points < 1 || base + points > most_points()) { return bad(r, f"letter {g} has rings that are none"); }
+    Flags f = flags(b, at + 12 + n * 2 + two(b, at + 10 + n * 2), stop, points, []);
+    if (f.at < 0) { return bad(r, f"letter {g} is cut"); }
+    Coords x = coords(b, f.at, stop, f.f, 2, 16, 0, 0, ListBuf());
+    Coords y = if (x.at < 0) { x } else { coords(b, x.at, stop, f.f, 4, 32, 0, 0, ListBuf()) };
+    if (y.at < 0) { return bad(r, f"letter {g} is cut"); }
+    return Rings { .ends = ends, .xy = placed(x.v, y.v, p, 0, r.xy), .on = ons(f.f, 0, r.on), .why = "" };
+}
+Float part_of(List(UInt(8)) b, Int at) { return (Float)stwo(b, at) / 16384.0; }
+// A letter made of others, each moved and turned.
+Rings made(List(UInt(8)) b, Shapes s, Place p, Int depth, Int at, Int stop, Rings r) {
+    if (r.why != "") { return r; }
+    if (at + 6 > stop) { return bad(r, "a letter made of others is cut"); }
+    Int f = two(b, at);
+    if ((f & 2) == 0) { return bad(r, "a letter's parts are placed by points"); }
+    Bool words = (f & 1) != 0;
+    Int dx = if (words) { stwo(b, at + 4) } else { signed((Int)b[at + 4], 1) };
+    Int dy = if (words) { stwo(b, at + 6) } else { signed((Int)b[at + 5], 1) };
+    Int m = if (words) { at + 8 } else { at + 6 };
+    Int kind = if ((f & 8) != 0) { 1 } else { if ((f & 64) != 0) { 2 } else { if ((f & 128) != 0) { 4 } else { 0 } } };
+    if (m + kind * 2 > stop) { return bad(r, "a letter made of others is cut"); }
+    Float a = if (kind == 0) { 1.0 } else { part_of(b, m) };
+    Float d = if (kind == 0) { 1.0 } else { if (kind == 1) { a } else { part_of(b, m + kind * 2 - 2) } };
+    Place q = Place { .a = a, .b = if (kind == 4) { part_of(b, m + 2) } else { 0.0 }, .c = if (kind == 4) { part_of(b, m + 4) } else { 0.0 }, .d = d, .e = (Float)dx, .f = (Float)dy };
+    Rings r2 = glyph(b, s, two(b, at + 2), inside(p, q), depth + 1, r);
+    if ((f & 32) == 0) { return r2; }
+    return made(b, s, p, depth, m + kind * 2, stop, r2);
+}
+type All = { Rings r; List(Int(32)) first; };
+All glyphs_all(List(UInt(8)) b, Shapes s, Int g, Rings r, List(Int(32)) first) {
+    if (g >= s.count || r.why != "") { return All { .r = r, .first = first.concat([(Int(32))r.ends.len()]) }; }
+    Int from = r.ends.len();
+    return glyphs_all(b, s, g + 1, glyph(b, s, g, Place { .a = 1.0, .b = 0.0, .c = 0.0, .d = 1.0, .e = 0.0, .f = 0.0 }, 0, r), first.concat([(Int(32))from]));
+}
+
+// ─── Letters to outlines ───────────────────────────────────────────────
+
+type Codes = { List(Int(32)) codes; List(Int(32)) glyphs; Bool ok; };
+Codes no_codes() { return Codes { .codes = [], .glyphs = [], .ok = false }; }
+Codes one_run(List(UInt(8)) b, Int c, Int last, Int delta, Int through, Int count, Codes o) {
+    if (c > last) { return o; }
+    Int raw = if (through < 0) { c } else { two(b, through) };
+    Int g = if (through >= 0 && raw == 0) { 0 } else { (raw + delta) & 65535 };
+    Int next = if (through < 0) { -1 } else { through + 2 };
+    if (g == 0 || g >= count || c == 65535) { return one_run(b, c + 1, last, delta, next, count, o); }
+    return one_run(b, c + 1, last, delta, next, count, Codes { .codes = o.codes.concat([(Int(32))c]), .glyphs = o.glyphs.concat([(Int(32))g]), .ok = true });
+}
+Codes runs(List(UInt(8)) b, Int at, Int i, Int n, Int before, Int count, Codes o) {
+    if (i >= n) { return o; }
+    Int last = two(b, at + 14 + i * 2);
+    Int first = two(b, at + 16 + n * 2 + i * 2);
+    Int delta = two(b, at + 16 + n * 4 + i * 2);
+    Int r = at + 16 + n * 6 + i * 2;
+    Int off = two(b, r);
+    if (first <= before || last < first) { return no_codes(); }
+    return runs(b, at, i + 1, n, last, count, one_run(b, first, last, delta, if (off == 0) { -1 } else { r + off }, count, o));
+}
+Codes one_group(Int c, Int last, Int g, Int count, Codes o) {
+    if (c > last || g >= count) { return o; }
+    if (g == 0) { return one_group(c + 1, last, g + 1, count, o); }
+    return one_group(c + 1, last, g + 1, count, Codes { .codes = o.codes.concat([(Int(32))c]), .glyphs = o.glyphs.concat([(Int(32))g]), .ok = true });
+}
+Codes groups(List(UInt(8)) b, Int at, Int i, Int n, Int before, Int count, Codes o) {
+    if (i >= n) { return o; }
+    Int first = four(b, at + 16 + i * 12);
+    Int last = four(b, at + 20 + i * 12);
+    if (first <= before || last < first || last > 1114111) { return no_codes(); }
+    return groups(b, at, i + 1, n, last, count, one_group(first, last, four(b, at + 24 + i * 12), count, o));
+}
+// The best of the letter tables: all of Unicode, else its first 65,536.
+Int best_map(List(UInt(8)) b, Table t, Int i, Int n, Int best, Int rank) {
+    if (i >= n || 4 + i * 8 + 8 > t.n) { return best; }
+    Int p = two(b, t.at + 4 + i * 8);
+    Int e = two(b, t.at + 6 + i * 8);
+    Int at = t.at + four(b, t.at + 8 + i * 8);
+    Int f = two(b, at);
+    Int k = if ((p == 3 && e == 10) || (p == 0 && e >= 4)) { 3 } else { if (p == 3 && e == 1) { 2 } else { if (p == 0) { 1 } else { 0 } } };
+    if (k > rank && (f == 4 || f == 12) && at + 16 <= b.len()) { return best_map(b, t, i + 1, n, at, k); }
+    return best_map(b, t, i + 1, n, best, rank);
+}
+Codes codes_of(List(UInt(8)) b, Table t, Int count) {
+    Int at = best_map(b, t, 0, two(b, t.at + 2), -1, 0);
+    if (at < 0) { return no_codes(); }
+    Codes none = Codes { .codes = [], .glyphs = [], .ok = true };
+    if (two(b, at) == 4) { return runs(b, at, 0, two(b, at + 6) / 2, -1, count, none); }
+    Int n = four(b, at + 12);
+    return if (at + 16 + n * 12 > b.len()) { no_codes() } else { groups(b, at, 0, n, -1, count, none) };
+}
+
+List(Int(32)) pens(List(UInt(8)) b, Int at, Int long, Int g, Int count, ListBuf(Int(32)) o) { if (g >= count) { return o.finish(); } return pens(b, at, long, g + 1, count, o.push((Int(32))two(b, at + 4 * min(g, long - 1)))); }
+type Pairs = { List(Int) k; List(Int(32)) v; };
+Pairs kerns(List(UInt(8)) b, Int at, Int i, Int n, Int before, Int count, Pairs o) {
+    if (i >= n) { return o; }
+    Int k = four(b, at + i * 6);
+    // pairs out of order, or for letters that are not there, are left out
+    if (k <= before || (k >> 16) >= count || (k & 65535) >= count) { return kerns(b, at, i + 1, n, before, count, o); }
+    return kerns(b, at, i + 1, n, k, count, Pairs { .k = o.k.concat([k]), .v = o.v.concat([(Int(32))stwo(b, at + 4 + i * 6)]) });
+}
+Pairs pairs_of(List(UInt(8)) b, Table t, Int count) {
+    // one table, the old way, across
+    Bool known = t.n >= 18 && two(b, t.at) == 0 && two(b, t.at + 2) >= 1 && (two(b, t.at + 8) & 65287) == 1;
+    Int n = if (known) { min(two(b, t.at + 10), (t.n - 18) / 6) } else { 0 };
+    return kerns(b, t.at + 18, 0, n, -1, count, Pairs { .k = [], .v = [] });
+}
+
+/// Whether these bytes begin as a TrueType font does.
+pub Bool font_is(List(UInt(8)) b) { return b.len() >= 12 && (four(b, 0) == 65536 || four(b, 0) == 1953658213); }
+
+/// The font in this file.
+pub Result(Font, Str) font_read(List(UInt(8)) b) {
+    if (!font_is(b)) { return Err("it is no TrueType font"); }
+    Int n = two(b, 4);
+    Table head = table_of(b, 1751474532, 0, n);
+    Table maxp = table_of(b, 1835104368, 0, n);
+    Table hhea = table_of(b, 1751672161, 0, n);
+    Table hmtx = table_of(b, 1752003704, 0, n);
+    Table loca = table_of(b, 1819239265, 0, n);
+    Table cmap = table_of(b, 1668112752, 0, n);
+    Table glyf = table_of(b, 1735162214, 0, n);
+    if (head.n < 54 || maxp.n < 6 || hhea.n < 36 || glyf.n < 1 || cmap.n < 4) { return Err("a table is missing"); }
+    Int count = two(b, maxp.at + 4);
+    Int units = two(b, head.at + 18);
+    Bool wide = two(b, head.at + 50) != 0;
+    Int long = two(b, hhea.at + 34);
+    if (units < 16 || units > 16384 || count < 1 || long < 1 || long > count || hmtx.n < long * 4 || loca.n < (count + 1) * (if (wide) { 4 } else { 2 })) { return Err("its tables do not fit together"); }
+    Codes c = codes_of(b, cmap, count);
+    if (!c.ok) { return Err("its table of letters is wrong"); }
+    All a = glyphs_all(b, Shapes { .glyf = glyf, .loca = loca, .wide = wide, .count = count }, 0, Rings { .ends = [], .xy = [], .on = [], .why = "" }, []);
+    if (a.r.why != "") { return Err(a.r.why); }
+    Pairs k = pairs_of(b, table_of(b, 1801810542, 0, n), count);
+    return Ok(Font { .units = units, .up = stwo(b, hhea.at + 4), .down = stwo(b, hhea.at + 6), .gap = stwo(b, hhea.at + 8), .codes = c.codes, .glyphs = c.glyphs, .moves = pens(b, hmtx.at, long, 0, count, ListBuf()), .first = a.first, .ends = a.r.ends, .xy = a.r.xy, .on = a.r.on, .pairs = k.k, .nearer = k.v });
+}

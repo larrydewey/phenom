@@ -21,13 +21,13 @@ Int ahead(List(UInt(8)) b, Int at, Int k) {
     }
     return ahead_slow(b, at, k, 0, 0);
 }
-Int ahead_slow(List(UInt(8)) b, Int at, Int k, Int i, Int v) { return if (i >= k || at + i >= b.len()) { v } else { ahead_slow(b, at, k, i + 1, v | ((Int)b[at + i] << (i * 8))) }; }
+Int ahead_slow(List(UInt(8)) b, Int at, Int k, Int i, Int v) { if (i >= k || at + i >= b.len()) { return v; } return ahead_slow(b, at, k, i + 1, v | ((Int)b[at + i] << (i * 8))); }
 
 // ─── Codes ─────────────────────────────────────────────────────────────
 
 List(Int) zeros(Int n) { List(Int) none = []; return none.grow(n, 0); }
-List(Int) counts(List(Int) len, Int i, List(Int) c) { return if (i >= len.len()) { c } else { counts(len, i + 1, c.with(len[i], c[len[i]] + 1)) }; }
-Int longest(List(Int) c, Int i) { return if (i <= 0 || c[i] > 0) { i } else { longest(c, i - 1) }; }
+List(Int) counts(List(Int) len, Int i, List(Int) c) { if (i >= len.len()) { return c; } return counts(len, i + 1, c.with(len[i], c[len[i]] + 1)); }
+Int longest(List(Int) c, Int i) { if (i <= 0 || c[i] > 0) { return i; } return longest(c, i - 1); }
 // The first code of each length.
 List(Int) firsts(List(Int) c, Int i, Int code, List(Int) f) {
     if (i > 15) { return f; }
@@ -35,9 +35,9 @@ List(Int) firsts(List(Int) c, Int i, Int code, List(Int) f) {
     return firsts(c, i + 1, next, f.with(i, next));
 }
 // How many of the 2^15 beginnings the codes take.
-Int taken(List(Int) c, Int i, Int sum) { return if (i > 15) { sum } else { taken(c, i + 1, sum + (c[i] << (15 - i))) }; }
-Int turned(Int v, Int n, Int out) { return if (n <= 0) { out } else { turned(v >> 1, n - 1, (out << 1) | (v & 1)) }; }
-List(Int(32)) entry(List(Int(32)) t, Int at, Int step, Int(32) v) { return if (at >= t.len()) { t } else { entry(t.with(at, v), at + step, step, v) }; }
+Int taken(List(Int) c, Int i, Int sum) { if (i > 15) { return sum; } return taken(c, i + 1, sum + (c[i] << (15 - i))); }
+Int turned(Int v, Int n, Int out) { if (n <= 0) { return out; } return turned(v >> 1, n - 1, (out << 1) | (v & 1)); }
+List(Int(32)) entry(List(Int(32)) t, Int at, Int step, Int(32) v) { if (at >= t.len()) { return t; } return entry(t.with(at, v), at + step, step, v); }
 List(Int(32)) entries(List(Int) len, Int i, List(Int) next, List(Int(32)) t) {
     if (i >= len.len()) { return t; }
     Int n = len[i];
@@ -64,7 +64,7 @@ Int run_more(Int s) { return if (s < 8 || s == 28) { 0 } else { (s >> 2) - 1 }; 
 Int back_base(Int s) { return if (s < 4) { s + 1 } else { ((2 | (s & 1)) << ((s >> 1) - 1)) + 1 }; }
 Int back_more(Int s) { return if (s < 4) { 0 } else { (s >> 1) - 1 }; }
 
-List(UInt(8)) again(List(UInt(8)) out, Int from, Int to, Int n) { return if (n <= 0) { out } else { again(out.with(to, out[from]), from + 1, to + 1, n - 1) }; }
+List(UInt(8)) again(List(UInt(8)) out, Int from, Int to, Int n) { if (n <= 0) { return out; } return again(out.with(to, out[from]), from + 1, to + 1, n - 1); }
 
 Flat stop(List(UInt(8)) out, Int o, Str why) { return Flat { .out = out, .o = o, .at = 0, .hold = 0, .n = 0, .why = why }; }
 
@@ -108,7 +108,7 @@ Flat by_codes(List(UInt(8)) b, Flat f, Codes lit, Codes far) {
     return symbols(b, f.at, f.hold, f.n, lit.by, (1 << lit.bits) - 1, far.by, (1 << far.bits) - 1, f.out, f.o);
 }
 
-List(UInt(8)) plain(List(UInt(8)) b, Int from, List(UInt(8)) out, Int o, Int n) { return if (n <= 0) { out } else { plain(b, from + 1, out.with(o, b[from]), o + 1, n - 1) }; }
+List(UInt(8)) plain(List(UInt(8)) b, Int from, List(UInt(8)) out, Int o, Int n) { if (n <= 0) { return out; } return plain(b, from + 1, out.with(o, b[from]), o + 1, n - 1); }
 Flat stored(List(UInt(8)) b, Flat f) {
     // back to the first whole byte not looked at
     Int at = f.at - (f.n >> 3);
@@ -132,7 +132,7 @@ Flat past(Flat f, Int n) { return Flat { .out = f.out, .o = f.o, .at = f.at, .ho
 type Lengths = { List(Int) len; Int at; Int hold; Int n; Str why; };
 
 List(Int) order() { return [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]; }
-List(Int) code_lengths(Int hold, Int i, Int n, List(Int) len) { return if (i >= n) { len } else { code_lengths(hold >> 3, i + 1, n, len.with(order()[i], hold & 7)) }; }
+List(Int) code_lengths(Int hold, Int i, Int n, List(Int) len) { if (i >= n) { return len; } return code_lengths(hold >> 3, i + 1, n, len.with(order()[i], hold & 7)); }
 Lengths lengths(List(UInt(8)) b, Int at, Int hold, Int n, List(Int(32)) by, List(Int) len, Int i) {
     if (n < 16) {
         Int k = (63 - n) >> 3;
@@ -187,11 +187,11 @@ Flat blocks(List(UInt(8)) b, Flat f0) {
     Int kind = (f.hold >> 1) & 3;
     Flat g = past(f, 3);
     Flat r = if (kind == 0) { stored(b, g) } else { if (kind == 1) { by_codes(b, g, codes(fixed_lengths()), codes(zeros(32).fill(0, 32, 5))) } else { if (kind == 2) { own_codes(b, g) } else { stop(g.out, g.o, "a block of no known kind") } } };
-    return if (last || r.why != "") { r } else { blocks(b, r) };
+    if (last || r.why != "") { return r; } return blocks(b, r);
 }
 
 type Sums = { Int a; Int b; };
-Sums sums(List(UInt(8)) d, Int i, Int stop, Int a, Int b) { return if (i >= stop) { Sums { .a = a % 65521, .b = b % 65521 } } else { sums(d, i + 1, stop, a + (Int)d[i], b + a + (Int)d[i]) }; }
+Sums sums(List(UInt(8)) d, Int i, Int stop, Int a, Int b) { if (i >= stop) { return Sums { .a = a % 65521, .b = b % 65521 }; } return sums(d, i + 1, stop, a + (Int)d[i], b + a + (Int)d[i]); }
 Int adler(List(UInt(8)) d, Int i, Int a, Int b) {
     if (i >= d.len()) { return (b << 16) | a; }
     Sums s = sums(d, i, min(i + 65536, d.len()), a, b);

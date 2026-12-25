@@ -155,7 +155,7 @@ GF nums(Src g, Int n, Str name, List(Float(32)) none) {
     if (json_kind(g.j, l) != json_list() || ns.len() != none.len()) { return GF { .g = bad(g, name + " has another count of numbers"), .v = none, .ways = none.len() }; }
     return nums_at(g, ns, 0, name, []);
 }
-List(Float(32)) few(List(Float) v, Int i, List(Float(32)) o) { return if (i >= v.len()) { o } else { few(v, i + 1, o.concat([(Float(32))v[i]])) }; }
+List(Float(32)) few(List(Float) v, Int i, List(Float(32)) o) { if (i >= v.len()) { return o; } return few(v, i + 1, o.concat([(Float(32))v[i]])); }
 
 /// A whole number under a name: -1 when it is not there, and less than `most`.
 type GI = { Src g; Int v; };
@@ -194,12 +194,12 @@ GShapes shapes_of(Src g, List(Int) ts, Int i, Int n, List(Shape) o) {
     if (p.v.len() != n * 3 || (q.v.len() != 0 && q.v.len() != n * 3)) { return GShapes { .g = bad(q.g, "a shape has another count of corners"), .s = o }; }
     return shapes_of(q.g, ts, i + 1, n, o.concat([Shape { .at = p.v, .out = q.v }]));
 }
-List(Int(32)) counted(Int i, Int n, ListBuf(Int(32)) o) { return if (i >= n) { o.finish() } else { counted(i + 1, n, o.push((Int(32))i)) }; }
-Bool within(List(Int(32)) v, Int i, Int most) { return if (i >= v.len()) { true } else { if ((Int)v[i] >= most) { false } else { within(v, i + 1, most) } }; }
-Bool no_less(List(Float(32)) v, Int i) { return if (i >= v.len()) { true } else { if ((Float)v[i] < 0.0) { false } else { no_less(v, i + 1) } }; }
-List(Float(32)) solid(List(Float(32)) v, Int i, ListBuf(Float(32)) o) { return if (i >= v.len()) { o.finish() } else { solid(v, i + 3, o.push(v[i]).push(v[i + 1]).push(v[i + 2]).push((Float(32))1.0)) }; }
+List(Int(32)) counted(Int i, Int n, ListBuf(Int(32)) o) { if (i >= n) { return o.finish(); } return counted(i + 1, n, o.push((Int(32))i)); }
+Bool within(List(Int(32)) v, Int i, Int most) { if (i >= v.len()) { return true; } if ((Int)v[i] >= most) { return false; } return within(v, i + 1, most); }
+Bool no_less(List(Float(32)) v, Int i) { if (i >= v.len()) { return true; } if ((Float)v[i] < 0.0) { return false; } return no_less(v, i + 1); }
+List(Float(32)) solid(List(Float(32)) v, Int i, ListBuf(Float(32)) o) { if (i >= v.len()) { return o.finish(); } return solid(v, i + 3, o.push(v[i]).push(v[i + 1]).push(v[i + 2]).push((Float(32))1.0)); }
 Bool fits(List(Float(32)) v, Int n) { return v.len() == 0 || v.len() == n; }
-Bool fit_all(List(List(Float(32))) v, Int i, Int n) { return if (i >= v.len()) { true } else { if (v[i].len() != n) { false } else { fit_all(v, i + 1, n) } }; }
+Bool fit_all(List(List(Float(32))) v, Int i, Int n) { if (i >= v.len()) { return true; } if (v[i].len() != n) { return false; } return fit_all(v, i + 1, n); }
 
 type GP = { Src g; List(Surface) p; };
 GP part(Src g0, Int n, Int mesh, Int matters, List(Surface) o) {
@@ -348,8 +348,8 @@ GInts parents(Src g, List(Int) ns, Int i, List(Int) up) {
 }
 // Nodes that lead to a root are marked 1; one that leads back to itself
 // never is.
-List(Int) walked(List(Int) up, Int from, List(Int) seen) { return if (from < 0 || seen[from] == 1) { seen } else { walked(up, up[from], seen.with(from, 1)) }; }
-Int root_at(List(Int) up, List(Int) seen, Int i, Int steps) { return if (i < 0 || seen[i] == 1) { 1 } else { if (steps <= 0) { 0 } else { root_at(up, seen, up[i], steps - 1) } }; }
+List(Int) walked(List(Int) up, Int from, List(Int) seen) { if (from < 0 || seen[from] == 1) { return seen; } return walked(up, up[from], seen.with(from, 1)); }
+Int root_at(List(Int) up, List(Int) seen, Int i, Int steps) { if (i < 0 || seen[i] == 1) { return 1; } if (steps <= 0) { return 0; } return root_at(up, seen, up[i], steps - 1); }
 Bool rooted(List(Int) up, Int i, List(Int) seen) {
     if (i >= up.len()) { return true; }
     if (root_at(up, seen, i, up.len()) == 0) { return false; }
@@ -360,9 +360,9 @@ List(Int) filled(Int n, Int v) { List(Int) none = []; return none.grow(n, v); }
 GInts index_list(Src g, List(Int) ns, Int i, Int most, Str what, List(Int) o) {
     if (i >= ns.len()) { return GInts { .g = g, .v = o }; }
     Int v = json_int(g.j, ns[i], -1);
-    return if (v < 0 || v >= most) { GInts { .g = bad(g, what + " that is not there"), .v = o } } else { index_list(g, ns, i + 1, most, what, o.concat([v])) };
+    if (v < 0 || v >= most) { return GInts { .g = bad(g, what + " that is not there"), .v = o }; } return index_list(g, ns, i + 1, most, what, o.concat([v]));
 }
-List(Float(32)) same_matrices(Int n, List(Float(32)) o) { return if (n <= 0) { o } else { same_matrices(n - 1, o.concat(few([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0], 0, []))) }; }
+List(Float(32)) same_matrices(Int n, List(Float(32)) o) { if (n <= 0) { return o; } return same_matrices(n - 1, o.concat(few([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0], 0, []))); }
 type GSkins = { Src g; List(Skin) s; };
 GSkins skins_of(Src g, List(Int) ss, Int i, Int ns, List(Skin) o) {
     if (i >= ss.len() || g.why != "") { return GSkins { .g = g, .s = o }; }
@@ -374,7 +374,7 @@ GSkins skins_of(Src g, List(Int) ss, Int i, Int ns, List(Skin) o) {
     return skins_of(m.g, ss, i + 1, ns, o.concat([Skin { .name = json_str(g.j, json_get(g.j, ss[i], "name")), .joints = js.v, .into = if (a.v < 0) { same_matrices(n, []) } else { m.v[0..n * 16] } }]));
 }
 
-Bool rising(List(Float(32)) v, Int i) { return if (i >= v.len()) { true } else { if (!(v[i - 1] < v[i])) { false } else { rising(v, i + 1) } }; }
+Bool rising(List(Float(32)) v, Int i) { if (i >= v.len()) { return true; } if (!(v[i - 1] < v[i])) { return false; } return rising(v, i + 1); }
 type GTracks = { Src g; List(Track) t; };
 GTracks tracks_of(Src g, List(Int) cs, List(Int) sams, Int i, Int ns, List(Track) o) {
     if (i >= cs.len() || g.why != "") { return GTracks { .g = g, .t = o }; }
@@ -415,7 +415,7 @@ GClips clips_of(Src g, List(Int) cs, Int i, Int ns, List(Clip) o) {
 Bool plain_name(Str s, Int i, Int dots) {
     if (i >= str_len(s)) { return i > 0 && dots != 2 && str_char_at(s, i - 1) != 47; }
     Int c = str_char_at(s, i);
-    if (c == 47) { return if (i == 0 || dots == 2 || str_char_at(s, i - 1) == 47) { false } else { plain_name(s, i + 1, 0) }; }
+    if (c == 47) { if (i == 0 || dots == 2 || str_char_at(s, i - 1) == 47) { return false; } return plain_name(s, i + 1, 0); }
     if (c < 32 || c == 58 || c == 92 || c == 37 || c == 65533) { return false; }
     // dots 2: this part is ".." so far; 9: it is another name
     return plain_name(s, i + 1, if (c == 46 && dots < 2) { dots + 1 } else { 9 });
@@ -427,7 +427,7 @@ GImages images_of(Src g, List(Int) is, Int i, List(Held) o) {
     Int u = json_get(g.j, is[i], "uri");
     if (u >= 0) {
         Str s = json_str(g.j, u);
-        return if (plain_name(s, 0, 0)) { images_of(g, is, i + 1, o.concat([Held { .file = s, .from = 0, .to = 0 }])) } else { GImages { .g = bad(g, f"image {i} is not a file beside this one"), .h = o } };
+        if (plain_name(s, 0, 0)) { return images_of(g, is, i + 1, o.concat([Held { .file = s, .from = 0, .to = 0 }])); } return GImages { .g = bad(g, f"image {i} is not a file beside this one"), .h = o };
     }
     GI v = index(g, is[i], "bufferView", g.views.len());
     if (v.v < 0) { return GImages { .g = bad(v.g, f"image {i} is nowhere"), .h = o }; }
@@ -443,15 +443,15 @@ Bool understood(Json j, Int n) {
     return json_says(j, n, "KHR_materials_pbrSpecularGlossiness") || json_says(j, n, "KHR_materials_unlit") || json_says(j, n, "KHR_texture_transform") || json_says(j, n, "KHR_materials_specular")
         || json_says(j, n, "KHR_materials_ior") || json_says(j, n, "KHR_materials_emissive_strength") || json_says(j, n, "KHR_materials_clearcoat") || json_says(j, n, "KHR_materials_transmission") || json_says(j, n, "KHR_materials_sheen");
 }
-Src needs(Src g, List(Int) ns, Int i) { return if (i >= ns.len()) { g } else { if (understood(g.j, ns[i])) { needs(g, ns, i + 1) } else { bad(g, "it needs " + json_str(g.j, ns[i])) } }; }
+Src needs(Src g, List(Int) ns, Int i) { if (i >= ns.len()) { return g; } if (understood(g.j, ns[i])) { return needs(g, ns, i + 1); } return bad(g, "it needs " + json_str(g.j, ns[i])); }
 
-Int most_joint(List(Int(32)) js, Int i, Int m) { return if (i >= js.len()) { m } else { most_joint(js, i + 1, max(m, (Int)js[i])) }; }
-List(Int) joint_counts(List(Surface) ps, Int i, List(Int) o) { return if (i >= ps.len()) { o } else { joint_counts(ps, i + 1, o.with(ps[i].mesh, max(o[ps[i].mesh], most_joint(ps[i].joints, 0, -1) + 1))) }; }
+Int most_joint(List(Int(32)) js, Int i, Int m) { if (i >= js.len()) { return m; } return most_joint(js, i + 1, max(m, (Int)js[i])); }
+List(Int) joint_counts(List(Surface) ps, Int i, List(Int) o) { if (i >= ps.len()) { return o; } return joint_counts(ps, i + 1, o.with(ps[i].mesh, max(o[ps[i].mesh], most_joint(ps[i].joints, 0, -1) + 1))); }
 // Whether each mesh hung on a skin has all its joints there.
 Bool hung(List(Node) ns, List(Skin) ss, List(Int) need, Int i) {
     if (i >= ns.len()) { return true; }
     Bool short = ns[i].mesh >= 0 && ns[i].skin >= 0 && ss[ns[i].skin].joints.len() < need[ns[i].mesh];
-    return if (short) { false } else { hung(ns, ss, need, i + 1) };
+    if (short) { return false; } return hung(ns, ss, need, i + 1);
 }
 
 /// The model this JSON describes, with `bin` as its one buffer.

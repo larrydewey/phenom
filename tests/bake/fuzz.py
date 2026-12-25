@@ -43,7 +43,29 @@ def one(n):
             if r.random() < .3: x = zlib.compress(spoil(r, zlib.decompress(x))) if t == b'IDAT' and r.random() < .5 and f != 'stored.png' else spoil(r, x)
             o += struct.pack('>I', len(x)) + t + x + struct.pack('>I', zlib.crc32(t + x))
         return o
+    if f.endswith('.ogg') and k < .8:
+        o = b''; at = 0
+        while at + 27 <= len(b):
+            s = b[at + 27:at + 27 + b[at + 26]]; e = at + 27 + len(s) + sum(s); h = b[at:at + 27]; x = b[at + 27:e]; at = e
+            if r.random() < .3:
+                q = spoil(r, x[len(s):]); x = (s if len(q) >= sum(s) or r.random() < .1 else s[:-1]) + (q + bytes(sum(s)))[:sum(s)]
+            if r.random() < .05: h = h[:5] + spoil(r, h[5:18] + bytes(30))[:13] + h[18:]
+            x = h[:22] + bytes(4) + h[26:] + x; o += x[:22] + struct.pack('<I', crc(x)) + x[26:]
+        return o
+    if f.endswith('.svg') and k < .8:
+        t = b.decode()
+        for _ in range(r.choice((1, 2, 6))): i = r.randrange(len(t)); t = t[:i] + r.choice(('M', 'z', 'a', 'S', 't', ' ', '-', '.', '1e6', '1e999', '999999', '0', '"', '<', '/>', '<path d="', '<circle r="1"/>', '1' * 50, 'e')) + t[i + r.choice((0, 1, 3, 30)):]
+        return t.encode()
     return spoil(r, b)
+STEP = []
+for i in range(256):
+    c = i << 24
+    for _ in range(8): c = (c << 1 ^ (0x04c11db7 if c >> 31 else 0)) & 0xffffffff
+    STEP.append(c)
+def crc(b):
+    c = 0
+    for x in b: c = (c << 8 & 0xffffffff) ^ STEP[c >> 24 ^ x]
+    return c
 def batch(n):
     with tempfile.TemporaryDirectory() as tmp:
         fs = []

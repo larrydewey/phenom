@@ -9,7 +9,8 @@ rides over it, walking characters and saves work, and nothing is drawn.
 - `games/walkers/`: 10,000 people who walk, throw and fall, without a picture.
 - `games/ride/`: a rider crosses 8 km of hills and houses, read from disk on the
   way, and can save and go on.
-- `bake/`: the baker, so far its readers of PNG, JPEG and glTF. `bake/look.resid`
+- `bake/`: the baker, so far its readers: PNG, JPEG, Radiance HDR, glTF, Ogg
+  Vorbis, TrueType and SVG icons. `bake/look.resid`
   prints what they make of a file.
 - `bench/world.resid`: what the engine's own parts of a tick cost.
 

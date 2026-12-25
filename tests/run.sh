@@ -60,11 +60,11 @@ f.seek(0); f.write(b)
 EOF
 "$W/ride" go "$W/other" 400 0 > "$W/out" 2>&1; [ $? = 1 ] && grep -q "its bytes are not the ones" "$W/out" && ok || bad "a damaged cell: $(cat "$W/out")"
 
-# The baker's readers: every kind of picture and model as numpy and Pillow
-# read it (want.txt, from make.py), and damaged files, which may be refused
+# The baker's readers: every kind of picture, model, sound, font and icon as
+# others read it (want.txt, from make.py), and damaged files, which may be refused
 # but may not stop it.
 if "$RESIDC" "$PWD/bake/look.resid" -o "$W/look" > "$W/log" 2>&1; then
-    (cd tests/bake && "$W/look" $(ls files/* | grep -v '\.bin$' | LC_ALL=C sort)) | diff - tests/bake/want.txt > "$W/diff" && ok || { bad "a file is read otherwise (< now, > wanted)"; cut -c1-300 "$W/diff" | head -20; }
+    python3 -I tests/bake/same.py "$W/look" > "$W/log" 2>&1 && ok || { bad "a file is read otherwise"; head -c 3000 "$W/log"; }
     python3 -I tests/bake/fuzz.py "$W/look" 100 > "$W/log" 2>&1 && ok || { bad "a damaged file"; cat "$W/log"; }
 else bad "bake/look does not build"; tail -20 "$W/log"; fi
 

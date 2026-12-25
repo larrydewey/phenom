@@ -20,7 +20,7 @@ Bool hexes(List(UInt(8)) b, Int at, Int n) {
     if (n <= 0) { return true; }
     if (at >= b.len()) { return false; }
     Int c = (Int)b[at];
-    return if ((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)) { hexes(b, at + 1, n - 1) } else { false };
+    if ((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)) { return hexes(b, at + 1, n - 1); } return false;
 }
 // Where the string from `i` ends, or -1.
 Int text_end(List(UInt(8)) b, Int i) {
@@ -31,11 +31,11 @@ Int text_end(List(UInt(8)) b, Int i) {
     if (c != 92) { return text_end(b, i + 1); }
     if (i + 1 >= b.len()) { return -1; }
     Int e = (Int)b[i + 1];
-    if (e == 117) { return if (hexes(b, i + 2, 4)) { text_end(b, i + 6) } else { -1 }; }
-    return if (e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116) { text_end(b, i + 2) } else { -1 };
+    if (e == 117) { if (hexes(b, i + 2, 4)) { return text_end(b, i + 6); } return -1; }
+    if (e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116) { return text_end(b, i + 2); } return -1;
 }
 
-Int digits(List(UInt(8)) b, Int i) { return if (i < b.len() && (Int)b[i] >= 48 && (Int)b[i] <= 57) { digits(b, i + 1) } else { i }; }
+Int digits(List(UInt(8)) b, Int i) { if (i < b.len() && (Int)b[i] >= 48 && (Int)b[i] <= 57) { return digits(b, i + 1); } return i; }
 Int is_at(List(UInt(8)) b, Int i) { return if (i < b.len()) { (Int)b[i] } else { -1 }; }
 // Where the number from `i` ends, or -1.
 Int number_end(List(UInt(8)) b, Int i) {
@@ -54,7 +54,7 @@ Int number_end(List(UInt(8)) b, Int i) {
 Bool spells(List(UInt(8)) b, Int at, Int stop, Str s, Int i) {
     if (i >= str_len(s)) { return true; }
     if (at + i >= stop) { return false; }
-    return if ((Int)b[at + i] != str_char_at(s, i)) { false } else { spells(b, at, stop, s, i + 1) };
+    if ((Int)b[at + i] != str_char_at(s, i)) { return false; } return spells(b, at, stop, s, i + 1);
 }
 
 type Parsed = { Json j; Str why; };
@@ -93,7 +93,7 @@ Parsed parse(List(UInt(8)) b, Int i, Int mode, List(Int) open, Int d, List(Int(3
     return parse(b, if (k == 3) { e + 1 } else { e }, 1, open, d, kind.concat([(Int(32))k]), at.concat([(Int(32))(if (k == 3) { i + 1 } else { i })]), end.concat([(Int(32))e]), next.concat([(Int(32))(n + 1)]));
 }
 Int word_end(List(UInt(8)) b, Int i, Str w) { return if (spells(b, i, b.len(), w, 0)) { i + str_len(w) } else { -1 }; }
-Int past_space(List(UInt(8)) b, Int i) { Int c = is_at(b, i); return if (c == 32 || c == 10 || c == 13 || c == 9) { past_space(b, i + 1) } else { i }; }
+Int past_space(List(UInt(8)) b, Int i) { Int c = is_at(b, i); if (c == 32 || c == 10 || c == 13 || c == 9) { return past_space(b, i + 1); } return i; }
 
 /// The JSON in these bytes, or why there is none.
 pub Result(Json, Str) json_read(List(UInt(8)) b) {
@@ -117,7 +117,7 @@ Int member(Json j, Int n, Int stop, Str name) {
 /// there are two. -1: there is none, or n is no object.
 pub Int json_get(Json j, Int n, Str name) { return if (json_kind(j, n) != 1) { -1 } else { member(j, n + 1, (Int)j.next[n], name) }; }
 
-List(Int) each(Json j, Int n, Int stop, Int by, ListBuf(Int) o) { return if (n >= stop) { o.finish() } else { each(j, if (by == 1) { (Int)j.next[n] } else { (Int)j.next[n + 1] }, stop, by, o.push(n)) }; }
+List(Int) each(Json j, Int n, Int stop, Int by, ListBuf(Int) o) { if (n >= stop) { return o.finish(); } return each(j, if (by == 1) { (Int)j.next[n] } else { (Int)j.next[n + 1] }, stop, by, o.push(n)); }
 /// The values in list n, or the names in object n; none in anything else.
 pub List(Int) json_items(Json j, Int n) {
     Int k = json_kind(j, n);
@@ -152,19 +152,19 @@ Str text(List(UInt(8)) b, Int i, Int stop, StrBuf o) {
     if (f1 < 0 || f2 < 0 || f3 < 0) { return text(b, i + 1, stop, letter(o, 0)); }
     Int v = if (n == 1) { ((c & 31) << 6) | f1 } else { if (n == 2) { ((c & 15) << 12) | (f1 << 6) | f2 } else { ((c & 7) << 18) | (f1 << 12) | (f2 << 6) | f3 } };
     Bool longer = (n == 2 && v < 2048) || (n == 3 && v < 65536);
-    return if (longer) { text(b, i + 1, stop, letter(o, 0)) } else { text(b, i + 1 + n, stop, letter(o, v)) };
+    if (longer) { return text(b, i + 1, stop, letter(o, 0)); } return text(b, i + 1 + n, stop, letter(o, v));
 }
 /// Node n as text; "" if it is none.
 pub Str json_str(Json j, Int n) { return if (json_kind(j, n) != 3) { "" } else { text(j.b, (Int)j.at[n], (Int)j.end[n], StrBuf()) }; }
 
-Str letters(List(UInt(8)) b, Int i, Int stop, StrBuf o) { return if (i >= stop) { o.finish() } else { letters(b, i + 1, stop, o.push(str_from_code((Int)b[i]))) }; }
+Str letters(List(UInt(8)) b, Int i, Int stop, StrBuf o) { if (i >= stop) { return o.finish(); } return letters(b, i + 1, stop, o.push(str_from_code((Int)b[i]))); }
 /// Node n as a number, or `none` if it is no number a float can hold.
 pub Float json_float(Json j, Int n, Float none) {
     if (json_kind(j, n) != 4 || (Int)j.end[n] - (Int)j.at[n] > 400) { return none; }
     Float v = str_parse_float(letters(j.b, (Int)j.at[n], (Int)j.end[n], StrBuf()));
     return if (v - v == 0.0) { v } else { none };
 }
-Int whole(List(UInt(8)) b, Int i, Int stop, Int v) { return if (i >= stop) { v } else { whole(b, i + 1, stop, v * 10 + (Int)b[i] - 48) }; }
+Int whole(List(UInt(8)) b, Int i, Int stop, Int v) { if (i >= stop) { return v; } return whole(b, i + 1, stop, v * 10 + (Int)b[i] - 48); }
 /// Node n as a whole number from 0 to 2^53, however it is written: `none` if
 /// there is no node, -2 if it is anything else.
 pub Int json_int(Json j, Int n, Int none) {
@@ -179,7 +179,7 @@ pub Int json_int(Json j, Int n, Int none) {
     return if ((Float)w == v) { w } else { -2 };
 }
 
-List(UInt(8)) said(Str s, Int i, ListBuf(UInt(8)) o) { return if (i >= str_len(s)) { o.finish() } else { said(s, i + 1, o.push((UInt(8))str_char_at(s, i))) }; }
+List(UInt(8)) said(Str s, Int i, ListBuf(UInt(8)) o) { if (i >= str_len(s)) { return o.finish(); } return said(s, i + 1, o.push((UInt(8))str_char_at(s, i))); }
 Str tried(Str s) {
     return match json_read(said(s, 0, ListBuf())) {
         Err(e) => e,

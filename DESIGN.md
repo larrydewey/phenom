@@ -328,7 +328,8 @@ same tick.
 file, so none of these decoders ship in it.
 
 - **Reads:** glTF 2.0 and GLB with the nine extensions Veilmark uses, PNG,
-  JPEG, Radiance HDR, Ogg Vorbis, TrueType, Phenom scenes and data tables. All
+  JPEG, Radiance HDR, Ogg Vorbis, TrueType, the filled shapes of SVG that icons
+  are made of, Phenom scenes and data tables. All
   decoders are Resid, total, and fuzzed. No FBX: Veilmark has none, and Blender
   writes glTF.
 - **Each file is decoded in a region with no grants.** A hostile model can at
@@ -678,21 +679,32 @@ Still open, with this document's proposal:
 
 ## 25. Measured
 
-**The baker's readers, 2026-12-24.** PNG, JPEG, JSON and glTF 2.0, on the same
-cloud machine:
+**The baker's readers, 2026-12-25.** PNG, JPEG, Radiance HDR, JSON, glTF 2.0,
+Ogg Vorbis, TrueType and SVG icons, on the same cloud machine:
 
 - **Every picture and model Veilmark has is read, and read right:** 1,028 PNGs
   point for point as Pillow reads them, 784 JPEGs as libjpeg does, and 233
   models number for number as numpy reads their buffers. All models take 2 s.
-- 160,000 damaged files were each refused or read; none stopped the reader, and
+- **Sounds:** all 1,117 have the length they say, and no sample is off by more
+  than 0.0000004 from ffmpeg's decoder. The sky is right to the bit; the three
+  fonts are the same as fontTools reads them, and so are the 96 icons (curves to
+  a few hundred-thousandths of a point).
+- 180,000 damaged files were each refused or read; none stopped the reader, and
   none got it past 1.5 GB.
 - **Refused by name:** progressive and CMYK JPEG, interlaced PNG, and in glTF
   lines, points, strips, sparse accessors, cubic curves and buffers packed with
   Draco or meshopt. Veilmark has none of them. A model may hold at most 128
   million numbers.
+- Also refused: Vorbis with floors of the first kind (an old
+  way that no encoder at hand writes) and chained files; a font without outlines of its own kind
+  (OpenType's CFF); in SVG styles, transforms, groups that say something, lines
+  along paths, and gradients. A font's hints and its newer pair tables (GPOS)
+  are passed over.
+- The SVG reader found a fault in the Resid compiler: a record rebuilt in place
+  from its own fields could keep an old value. It needs a Resid with that fixed.
 - Sheen and any extension a file does not require are passed over.
-- **Not built yet:** the region with no grants around each file (§12), HDR,
-  Vorbis, TrueType, and everything that writes.
+- **Not built yet:** the region with no grants around each file (§12), and
+  everything that writes.
 
 **The ground step, 2026-12-24.** `games/ride`: a rider gallops at up to 14 m/s
 from one end to the other of a made-up land 8 km long and 2 km wide, 48,000 ticks

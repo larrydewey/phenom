@@ -1,6 +1,6 @@
-# What the baker's readers should make of a file, by numpy and Pillow: the text
-# `look` prints. Needs both; the suite itself does not (want.txt is kept).
-import hashlib, io, json, os, struct
+# What the baker's readers should make of a file, by numpy, Pillow,
+# fontTools and ffmpeg: the text `look` prints. Needs them; the suite itself does not (want.txt is kept).
+import hashlib, io, json, os, struct, subprocess
 import numpy as np
 from PIL import Image
 
@@ -77,6 +77,71 @@ def picture(b):
     if i.mode=='P': i=i.convert('RGBA' if 'transparency' in i.info else 'RGB')
     if i.mode=='1': i=i.convert('L')
     return f'{i.width} {i.height} {len(i.getbands())} {hashlib.sha256(i.tobytes()).hexdigest()}'
+def hdr(b):
+    at=b.index(b'\n\n')+2;e=b.index(b'\n',at);_,h,_,w=b[at:e].split();h=int(h);w=int(w);p=e+1;o=np.zeros((h,w,4),'u1')
+    for y in range(h):
+        if not(8<=w<32768 and b[p:p+2]==b'\2\2'): o[y]=np.frombuffer(b[p:p+4*w],'u1').reshape(w,4);p+=4*w;continue
+        p+=4
+        for k in range(4):
+            x=0
+            while x<w:
+                n=b[p]
+                if n>128: o[y,x:x+n-128,k]=b[p+1];x+=n-128;p+=2
+                else: o[y,x:x+n,k]=np.frombuffer(b[p+1:p+1+n],'u1');x+=n;p+=1+n
+    return f'{w} {h} 4 {hashlib.sha256(o.tobytes()).hexdigest()}'
+def font(f):
+    from fontTools.ttLib import TTFont
+    t=TTFont(f);g=t['glyf'];I=lambda v:s(np.array(v,'<i4'));names=t.getGlyphOrder();c=sorted((k,t.getGlyphID(v)) for k,v in t.getBestCmap().items());c=[x for x in c if x[1]]
+    first=[];ends=[];xy=[];on=[]
+    for n in names:
+        first.append(len(ends));p,e,f_=g[n].getCoordinates(g);ends+=[len(on)+x+1 for x in e];xy+=[v for q in p for v in q];on+=[x&1 for x in f_]
+    first.append(len(ends));h=t['hhea'];k=sorted(((t.getGlyphID(a),t.getGlyphID(b)),v) for (a,b),v in t['kern'].kernTables[0].kernTable.items()) if 'kern' in t else []
+    return f"font {t['head'].unitsPerEm} {h.ascent} {h.descent} {h.lineGap} codes {I([x[0] for x in c])} {I([x[1] for x in c])} moves {I([t['hmtx'][n][0] for n in names])} rings {I(first)} {I(ends)} {s(np.array(xy,'<f4'))} {I(on)} pairs {I([x for q,_ in k for x in q])} {I([v for _,v in k])}"
+def sound(f):
+    # the clock may start past 0; the samples before it are there all the same
+    v=json.loads(subprocess.run(['ffprobe','-v','error','-show_entries','stream=channels,sample_rate,duration_ts,start_pts','-of','json',f],capture_output=True,check=True).stdout)['streams'][0]
+    return f"sound {v['channels']} {v['sample_rate']} {v['duration_ts']+v['start_pts']}"
+def samples(f,by='vorbis'): return np.frombuffer(subprocess.run(['ffmpeg','-v','error','-c:a',by,'-i',f,'-f','f32le','-'],capture_output=True,check=True).stdout,'<f4')
+def icon(f):
+    import re
+    from fontTools.svgLib.path import parse_path
+    from fontTools.pens.recordingPen import RecordingPen
+    t=open(f).read();v=re.search(r'viewBox="([^"]*)"',t)[1];o='icon '+v
+    def ring(x,y,r): return f'M{x+r} {y}A{r} {r} 0 0 1 {x} {y+r}A{r} {r} 0 0 1 {x-r} {y}A{r} {r} 0 0 1 {x} {y-r}A{r} {r} 0 0 1 {x+r} {y}'
+    shapes=[]
+    for tag,a in re.findall(r'<(path|circle)\b([^>]*?)/?>',t):
+        a=dict(re.findall(r'([\w-]+)="([^"]*)"',a.replace("'",'"')))
+        if tag=='circle':
+            x,y,r=float(a['cx']),float(a['cy']),float(a['r']);a['d']=ring(x,y,r);shapes.append(a)
+            if a.get('stroke','none')!='none': w=float(a.get('stroke-width',1))/2;shapes.append({'fill':a['stroke'],'fill-rule':'evenodd','d':ring(x,y,r+w)+ring(x,y,r-w)})
+        else: shapes.append(a)
+    for a in shapes:
+        c=a.get('fill','#000').lstrip('#')
+        if c=='none': continue
+        c=int(''.join(x*2 for x in c) if len(c)==3 else c,16)
+        p=RecordingPen();parse_path(a['d'],p);ends=[];xy=[];s=q=None;n=0
+        def line(e): xy.extend([(q[0]+(e[0]-q[0])*k,q[1]+(e[1]-q[1])*k) for k in(1/3,2/3)]+[e])
+        def shut(z):
+            if len(xy)>(ends[-1] if ends else 0)+1: ends.append(len(xy))
+            elif xy and len(xy)==(ends[-1] if ends else 0)+1: xy.pop()
+        for op,z in p.value:
+            if op=='moveTo': shut(0);s=q=z[0];xy.append(s)
+            elif op=='lineTo':
+                if s==z[0] and 0<abs(q[0]-s[0])+abs(q[1]-s[1])<=1.5e-3: continue
+                line(z[0]);q=z[0]
+            elif op=='curveTo': xy.extend(z);q=z[-1]
+            elif op=='qCurveTo': k,e=z;xy.extend([tuple(u+(w-u)*2/3 for u,w in zip(q,k)),tuple(u+(w-u)*2/3 for u,w in zip(e,k)),e]);q=e
+            elif op=='closePath':
+                if abs(q[0]-s[0])+abs(q[1]-s[1])>1.5e-3: line(s)
+                q=s;shut(0)
+            else: shut(0)
+        shut(0)
+        o+=f" layer {c} {str(a.get('fill-rule')=='evenodd').lower()} {len(ends)}"+''.join(f' {e}' for e in ends)+''.join(f' {float(u)}' for z in xy for u in z)
+    return o
 def look(f):
     b=open(f,'rb').read()
+    if f.endswith('.svg'): return f'{f}\t{icon(f)}\n'
+    if b[:4]==b'OggS': return f'{f}\t{sound(f)}\n'
+    if b[:4] in(b'\0\1\0\0',b'true'): return f'{f}\t{font(f)}\n'
+    if b[:6]==b'#?RADI': return f'{f}\t{hdr(b)}\n'
     return model(f) if b[:4]==b'glTF' or f.endswith('.gltf') else f'{f}\t{picture(b)}\n'

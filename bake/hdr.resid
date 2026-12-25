@@ -1,0 +1,77 @@
+// Radiance pictures: light beyond white, as three bytes and a shared exponent.
+import "image.resid";
+
+/// Whether these bytes begin as a Radiance picture does.
+pub Bool hdr_is(List(UInt(8)) b) { return b.len() >= 10 && (Int)b[0] == 35 && (Int)b[1] == 63 && (Int)b[2] == 82 && (Int)b[3] == 65; }
+
+Int line_end(List(UInt(8)) b, Int i) { if (i >= b.len() || (Int)b[i] == 10) { return i; } return line_end(b, i + 1); }
+Str words(List(UInt(8)) b, Int i, Int to, StrBuf o) { if (i >= to) { return o.finish(); } return words(b, i + 1, to, o.push(str_from_code(max(1, (Int)b[i] & 127)))); }
+// Where the picture's size stands, or -1: after an empty line, and the
+// numbers must be red, green and blue.
+Int past_head(List(UInt(8)) b, Int at, Int lines) {
+    Int e = line_end(b, at);
+    if (e >= b.len() || lines > 1000 || e - at > 4096) { return -1; }
+    if (e == at) { return e + 1; }
+    Str s = words(b, at, e, StrBuf());
+    if (str_starts_with(s, "FORMAT=") && s != "FORMAT=32-bit_rle_rgbe") { return -1; }
+    return past_head(b, e + 1, lines + 1);
+}
+Int whole(Str s) { return if (str_len(s) < 1 || str_len(s) > 5) { -1 } else { digits(s, 0, 0) }; }
+Int digits(Str s, Int i, Int v) {
+    if (i >= str_len(s)) { return v; }
+    Int c = str_char_at(s, i);
+    if (c < 48 || c > 57) { return -1; }
+    return digits(s, i + 1, v * 10 + c - 48);
+}
+
+type Row = { List(UInt(8)) px; Int at; };
+Row bad() { return Row { .px = [], .at = -1 }; }
+List(UInt(8)) same(List(UInt(8)) px, Int to, Int n, UInt(8) v) { if (n <= 0) { return px; } return same(px.with(to, v), to + 4, n - 1, v); }
+List(UInt(8)) each(List(UInt(8)) px, Int to, Int n, List(UInt(8)) b, Int at) { if (n <= 0) { return px; } return each(px.with(to, b[at]), to + 4, n - 1, b, at + 1); }
+// One of the four bytes for a whole row; `w` of it are left to fill.
+Row runs(List(UInt(8)) b, Int at, List(UInt(8)) px, Int to, Int w) {
+    if (w == 0) { return Row { .px = px, .at = at }; }
+    if (at + 1 >= b.len()) { return bad(); }
+    Int n = (Int)b[at];
+    if (n > 128) {
+        if (n - 128 > w) { return bad(); }
+        return runs(b, at + 2, same(px, to, n - 128, b[at + 1]), to + 4 * (n - 128), w - n + 128);
+    }
+    if (n == 0 || n > w || at + 1 + n > b.len()) { return bad(); }
+    return runs(b, at + 1 + n, each(px, to, n, b, at + 1), to + 4 * n, w - n);
+}
+Row four(List(UInt(8)) b, Int at, List(UInt(8)) px, Int to, Int w, Int k) {
+    if (k >= 4 || at < 0) { return Row { .px = px, .at = at }; }
+    Row r = runs(b, at, px, to + k, w);
+    return four(b, r.at, r.px, to, w, k + 1);
+}
+Row rows(List(UInt(8)) b, Int at, List(UInt(8)) px, Int y, Int wide, Int high) {
+    if (y >= high || at < 0) { return Row { .px = px, .at = at }; }
+    if (at + 4 > b.len()) { return bad(); }
+    Bool packed = wide >= 8 && wide < 32768 && (Int)b[at] == 2 && (Int)b[at + 1] == 2 && ((Int)b[at + 2] << 8 | (Int)b[at + 3]) == wide;
+    if (!packed) {
+        if (at + wide * 4 > b.len()) { return bad(); }
+        return rows(b, at + wide * 4, px.concat(b[at..at + wide * 4]), y + 1, wide, high);
+    }
+    // each row in a list of its own: the picture is only added to
+    List(UInt(8)) none = [];
+    Row r = four(b, at + 4, none.grow(wide * 4, (UInt(8))0), 0, wide, 0);
+    return rows(b, r.at, px.concat(r.px), y + 1, wide, high);
+}
+
+/// The picture, four bytes a point: a colour c is c * 2^(the fourth - 136).
+pub Result(Image, Str) hdr_read(List(UInt(8)) b) {
+    if (!hdr_is(b)) { return Err("not a Radiance picture"); }
+    Int at = past_head(b, 0, 0);
+    if (at < 0) { return Err("its head is wrong"); }
+    Int e = line_end(b, at);
+    List(Str) s = str_split(words(b, at, min(e, at + 64), StrBuf()), " ");
+    if (s.len() != 4 || s[0] != "-Y" || s[2] != "+X") { return Err("it does not go from the left and the top"); }
+    Int high = whole(s[1]);
+    Int wide = whole(s[3]);
+    if (wide < 1 || high < 1 || wide > image_most() || high > image_most()) { return Err("its size is wrong"); }
+    // a row of any length takes two bytes for each 127 points and byte
+    if (e >= b.len() || high * (4 + (wide + 126) / 127 * 8) > (b.len() - e) * 2) { return Err("it is cut"); }
+    Row r = rows(b, e + 1, [], 0, wide, high);
+    return if (r.at < 0) { Err("its rows are wrong") } else { Ok(Image { .wide = wide, .high = high, .ways = 4, .px = r.px }) };
+}

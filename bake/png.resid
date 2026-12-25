@@ -6,9 +6,9 @@ import "inflate.resid";
 
 Int be32(List(UInt(8)) b, Int at) { return ((Int)b[at] << 24) | ((Int)b[at + 1] << 16) | ((Int)b[at + 2] << 8) | (Int)b[at + 3]; }
 
-Int crc_bits(Int c, Int k) { return if (k >= 8) { c } else { crc_bits(if ((c & 1) != 0) { 3988292384 ^ (c >> 1) } else { c >> 1 }, k + 1) }; }
-List(Int) crc_table(Int n, ListBuf(Int) b) { return if (n >= 256) { b.finish() } else { crc_table(n + 1, b.push(crc_bits(n, 0))) }; }
-Int crc(List(Int) t, List(UInt(8)) b, Int i, Int stop, Int c) { return if (i >= stop) { c ^ 4294967295 } else { crc(t, b, i + 1, stop, t[(c ^ (Int)b[i]) & 255] ^ (c >> 8)) }; }
+Int crc_bits(Int c, Int k) { if (k >= 8) { return c; } return crc_bits(if ((c & 1) != 0) { 3988292384 ^ (c >> 1) } else { c >> 1 }, k + 1); }
+List(Int) crc_table(Int n, ListBuf(Int) b) { if (n >= 256) { return b.finish(); } return crc_table(n + 1, b.push(crc_bits(n, 0))); }
+Int crc(List(Int) t, List(UInt(8)) b, Int i, Int stop, Int c) { if (i >= stop) { return c ^ 4294967295; } return crc(t, b, i + 1, stop, t[(c ^ (Int)b[i]) & 255] ^ (c >> 8)); }
 
 /// What the chunks say. `kind` -1: no head yet.
 type Parts = { Int wide; Int high; Int deep; Int kind; List(UInt(8)) palette; List(UInt(8)) clear; List(UInt(8)) data; Bool ended; Str why; };
@@ -44,7 +44,7 @@ Parts chunks(List(Int) t, List(UInt(8)) b, Int at, Parts p) {
     Int from = at + 8;
     Int next = from + n + 4;
     // IHDR
-    if (name == 1229472850) { return if (p.kind >= 0) { parts_fail(p, "two heads") } else { chunks(t, b, next, head(b, from, n, p)) }; }
+    if (name == 1229472850) { if (p.kind >= 0) { return parts_fail(p, "two heads"); } return chunks(t, b, next, head(b, from, n, p)); }
     if (p.kind < 0) { return parts_fail(p, "its head does not come first"); }
     // IDAT, PLTE, tRNS, IEND
     if (name == 1229209940) { return chunks(t, b, next, Parts { .wide = p.wide, .high = p.high, .deep = p.deep, .kind = p.kind, .palette = p.palette, .clear = p.clear, .data = p.data.concat(b[from..from + n]), .ended = false, .why = "" }); }
@@ -72,11 +72,11 @@ Int nearest(Int a, Int b, Int c) {
 // One row, `raw` from f to stop, written from o on: each byte is what was
 // written plus a guess from the byte `step` before (a), above (b), or both
 // (c: above a). `row`: a row's length; the first row and column guess from 0.
-List(UInt(8)) row_as(List(UInt(8)) raw, Int f, Int stop, List(UInt(8)) px, Int o) { return if (f >= stop) { px } else { row_as(raw, f + 1, stop, px.with(o, raw[f]), o + 1) }; }
-List(UInt(8)) row_left(List(UInt(8)) raw, Int f, Int stop, List(UInt(8)) px, Int o, Int step) { return if (f >= stop) { px } else { row_left(raw, f + 1, stop, px.with(o, (UInt(8))(((Int)raw[f] + (Int)px[o - step]) & 255)), o + 1, step) }; }
-List(UInt(8)) row_up(List(UInt(8)) raw, Int f, Int stop, List(UInt(8)) px, Int o, Int row) { return if (f >= stop) { px } else { row_up(raw, f + 1, stop, px.with(o, (UInt(8))(((Int)raw[f] + (Int)px[o - row]) & 255)), o + 1, row) }; }
-List(UInt(8)) row_mean(List(UInt(8)) raw, Int f, Int stop, List(UInt(8)) px, Int o, Int step, Int row) { return if (f >= stop) { px } else { row_mean(raw, f + 1, stop, px.with(o, (UInt(8))(((Int)raw[f] + (((Int)px[o - step] + (Int)px[o - row]) >> 1)) & 255)), o + 1, step, row) }; }
-List(UInt(8)) row_near(List(UInt(8)) raw, Int f, Int stop, List(UInt(8)) px, Int o, Int step, Int row) { return if (f >= stop) { px } else { row_near(raw, f + 1, stop, px.with(o, (UInt(8))(((Int)raw[f] + nearest((Int)px[o - step], (Int)px[o - row], (Int)px[o - row - step])) & 255)), o + 1, step, row) }; }
+List(UInt(8)) row_as(List(UInt(8)) raw, Int f, Int stop, List(UInt(8)) px, Int o) { if (f >= stop) { return px; } return row_as(raw, f + 1, stop, px.with(o, raw[f]), o + 1); }
+List(UInt(8)) row_left(List(UInt(8)) raw, Int f, Int stop, List(UInt(8)) px, Int o, Int step) { if (f >= stop) { return px; } return row_left(raw, f + 1, stop, px.with(o, (UInt(8))(((Int)raw[f] + (Int)px[o - step]) & 255)), o + 1, step); }
+List(UInt(8)) row_up(List(UInt(8)) raw, Int f, Int stop, List(UInt(8)) px, Int o, Int row) { if (f >= stop) { return px; } return row_up(raw, f + 1, stop, px.with(o, (UInt(8))(((Int)raw[f] + (Int)px[o - row]) & 255)), o + 1, row); }
+List(UInt(8)) row_mean(List(UInt(8)) raw, Int f, Int stop, List(UInt(8)) px, Int o, Int step, Int row) { if (f >= stop) { return px; } return row_mean(raw, f + 1, stop, px.with(o, (UInt(8))(((Int)raw[f] + (((Int)px[o - step] + (Int)px[o - row]) >> 1)) & 255)), o + 1, step, row); }
+List(UInt(8)) row_near(List(UInt(8)) raw, Int f, Int stop, List(UInt(8)) px, Int o, Int step, Int row) { if (f >= stop) { return px; } return row_near(raw, f + 1, stop, px.with(o, (UInt(8))(((Int)raw[f] + nearest((Int)px[o - step], (Int)px[o - row], (Int)px[o - row - step])) & 255)), o + 1, step, row); }
 // The first point of a row, and the first row, where a, b or c is missing.
 List(UInt(8)) row_edge(List(UInt(8)) raw, Int f, Int stop, List(UInt(8)) px, Int o, Int step, Int row, Int how, Bool first, Int i) {
     if (f >= stop) { return px; }
@@ -108,9 +108,9 @@ Rows rows(List(UInt(8)) raw, Int y, Int high, Int row, Int step, List(UInt(8)) p
 // Value i of the row at `at`, for depths below 8.
 Int small(List(UInt(8)) px, Int at, Int i, Int deep) { return ((Int)px[at + (i * deep >> 3)] >> (8 - deep - (i * deep & 7))) & ((1 << deep) - 1); }
 
-List(UInt(8)) upper(List(UInt(8)) px, Int i, ListBuf(UInt(8)) out) { return if (i >= px.len()) { out.finish() } else { upper(px, i + 2, out.push(px[i])) }; }
+List(UInt(8)) upper(List(UInt(8)) px, Int i, ListBuf(UInt(8)) out) { if (i >= px.len()) { return out.finish(); } return upper(px, i + 2, out.push(px[i])); }
 
-ListBuf(UInt(8)) grey_row(List(UInt(8)) px, Int at, Int x, Int wide, Int deep, Int by, ListBuf(UInt(8)) out) { return if (x >= wide) { out } else { grey_row(px, at, x + 1, wide, deep, by, out.push((UInt(8))(small(px, at, x, deep) * by))) }; }
+ListBuf(UInt(8)) grey_row(List(UInt(8)) px, Int at, Int x, Int wide, Int deep, Int by, ListBuf(UInt(8)) out) { if (x >= wide) { return out; } return grey_row(px, at, x + 1, wide, deep, by, out.push((UInt(8))(small(px, at, x, deep) * by))); }
 List(UInt(8)) greys(List(UInt(8)) px, Int y, Int high, Int row, Int wide, Int deep, ListBuf(UInt(8)) out) {
     if (y >= high) { return out.finish(); }
     return greys(px, y + 1, high, row, wide, deep, grey_row(px, y * row, 0, wide, deep, 255 / ((1 << deep) - 1), out));
@@ -130,8 +130,8 @@ Looked looked(List(UInt(8)) px, Int row, Int deep, Int wide, Int high, List(UInt
 
 // Grey or colour with one value marked clear: a cover for every point.
 // Below 16 bits only; the marked value is compared as it was stored.
-Bool marked(List(UInt(8)) px, Int at, Int ways, List(UInt(8)) mark, Int k) { return if (k >= ways) { true } else { if (px[at + k] != mark[k]) { false } else { marked(px, at, ways, mark, k + 1) } }; }
-ListBuf(UInt(8)) point(List(UInt(8)) px, Int at, Int ways, ListBuf(UInt(8)) out) { return if (ways <= 0) { out } else { point(px, at + 1, ways - 1, out.push(px[at])) }; }
+Bool marked(List(UInt(8)) px, Int at, Int ways, List(UInt(8)) mark, Int k) { if (k >= ways) { return true; } if (px[at + k] != mark[k]) { return false; } return marked(px, at, ways, mark, k + 1); }
+ListBuf(UInt(8)) point(List(UInt(8)) px, Int at, Int ways, ListBuf(UInt(8)) out) { if (ways <= 0) { return out; } return point(px, at + 1, ways - 1, out.push(px[at])); }
 List(UInt(8)) covered(List(UInt(8)) px, Int i, Int ways, List(UInt(8)) mark, ListBuf(UInt(8)) out) {
     if (i >= px.len()) { return out.finish(); }
     UInt(8) c = if (marked(px, i, ways, mark, 0)) { (UInt(8))0 } else { (UInt(8))255 };

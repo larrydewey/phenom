@@ -42,7 +42,7 @@ Frame read_quants(List(UInt(8)) b, Int at, Int stop, Frame f) {
 
 // Each of the 65,536 beginnings of 16 bits: the value times 32 and the
 // length of the code it starts with, 0 for none.
-Int code_total(List(UInt(8)) b, Int at, Int i, Int n) { return if (i >= 16) { n } else { code_total(b, at, i + 1, n + (Int)b[at + i]) }; }
+Int code_total(List(UInt(8)) b, Int at, Int i, Int n) { if (i >= 16) { return n; } return code_total(b, at, i + 1, n + (Int)b[at + i]); }
 type Coded = { List(Int(32)) t; Bool ok; };
 Coded codes_of(List(UInt(8)) b, Int at, Int base, Int len, Int left, Int from, Int k, List(Int(32)) t) {
     if (left == 0) {
@@ -64,14 +64,14 @@ Frame huffs(List(UInt(8)) b, Int at, Int stop, Frame f) {
     Int which = kind * 4 + slot;
     Coded c = codes_of(b, at + 1, which * 65536, 0, 0, 0, 0, f.codes.fill(which * 65536, 65536, (Int(32))0));
     Frame g = Frame { .wide = f.wide, .high = f.high, .hm = f.hm, .vm = f.vm, .parts = f.parts, .quants = f.quants, .codes = c.t, .have = f.have.with(which, true), .gap = f.gap, .adobe = f.adobe, .co = f.co, .seen = f.seen, .why = "", .done = false };
-    return if (c.ok) { huffs(b, at + 17 + n, stop, g) } else { fail(g, "a table's codes do not fit together") };
+    if (c.ok) { return huffs(b, at + 17 + n, stop, g); } return fail(g, "a table's codes do not fit together");
 }
 
 // ─── The frame ─────────────────────────────────────────────────────────
 
 Int up(Int a, Int b) { return (a + b - 1) / b; }
-Int most_h(List(UInt(8)) b, Int at, Int n, Int m) { return if (n <= 0) { m } else { most_h(b, at + 3, n - 1, max(m, (Int)b[at + 1] >> 4)) }; }
-Int most_v(List(UInt(8)) b, Int at, Int n, Int m) { return if (n <= 0) { m } else { most_v(b, at + 3, n - 1, max(m, (Int)b[at + 1] & 15)) }; }
+Int most_h(List(UInt(8)) b, Int at, Int n, Int m) { if (n <= 0) { return m; } return most_h(b, at + 3, n - 1, max(m, (Int)b[at + 1] >> 4)); }
+Int most_v(List(UInt(8)) b, Int at, Int n, Int m) { if (n <= 0) { return m; } return most_v(b, at + 3, n - 1, max(m, (Int)b[at + 1] & 15)); }
 
 type Laid = { List(Part) parts; Int blocks; Str why; };
 Laid laid(List(UInt(8)) b, Int at, Int i, Int n, Int wide, Int high, Int hm, Int vm, List(Part) parts, Int blocks) {
@@ -196,7 +196,7 @@ Read scan(Clean c, List(Spot) sp, List(Int(32)) codes, Int across, Int units, In
     return scan(c, sp, codes, across, units, gap, co.with(base + zigzag()[k + run], (Int(32))worth(w, len, size)), last, p + len + size, m, s, k + run + 1, base, t, part);
 }
 
-Int part_of(List(Part) ps, Int id, Int i) { return if (i >= ps.len()) { -1 } else { if (ps[i].id == id) { i } else { part_of(ps, id, i + 1) } }; }
+Int part_of(List(Part) ps, Int id, Int i) { if (i >= ps.len()) { return -1; } if (ps[i].id == id) { return i; } return part_of(ps, id, i + 1); }
 
 type Chosen = { List(Spot) spots; List(Bool) seen; Int only; Str why; };
 Chosen chosen(List(UInt(8)) b, Int at, Int i, Int n, Frame f, Chosen c) {
@@ -224,7 +224,7 @@ Scanned scanned(List(UInt(8)) b, Int at, Int stop, Frame f) {
     Frame g = Frame { .wide = f.wide, .high = f.high, .hm = f.hm, .vm = f.vm, .parts = f.parts, .quants = f.quants, .codes = f.codes, .have = f.have, .gap = f.gap, .adobe = f.adobe, .co = r.co, .seen = c.seen, .why = "", .done = all_seen(c.seen, 0) };
     return Scanned { .f = if (r.why == "") { g } else { fail(g, r.why) }, .next = k.next };
 }
-Bool all_seen(List(Bool) s, Int i) { return if (i >= s.len()) { true } else { if (!s[i]) { false } else { all_seen(s, i + 1) } }; }
+Bool all_seen(List(Bool) s, Int i) { if (i >= s.len()) { return true; } if (!s[i]) { return false; } return all_seen(s, i + 1); }
 List(Int) zeros(Int n) { List(Int) none = []; return none.grow(n, 0); }
 
 // ─── Markers ───────────────────────────────────────────────────────────
@@ -256,7 +256,7 @@ Frame markers(List(UInt(8)) b, Int at, Frame f) {
     if (m == 238 && stop - from >= 12 && be16(b, from) == 16740 && be16(b, from + 2) == 28514) {
         return markers(b, stop, Frame { .wide = f.wide, .high = f.high, .hm = f.hm, .vm = f.vm, .parts = f.parts, .quants = f.quants, .codes = f.codes, .have = f.have, .gap = f.gap, .adobe = (Int)b[from + 11], .co = f.co, .seen = f.seen, .why = "", .done = false });
     }
-    if (m >= 224 || m == 0) { return if (m == 0) { fail(f, f"no marker at byte {at}") } else { markers(b, stop, f) }; }
+    if (m >= 224 || m == 0) { if (m == 0) { return fail(f, f"no marker at byte {at}"); } return markers(b, stop, f); }
     return fail(f, f"a marker no reader here knows, at byte {at}");
 }
 
@@ -267,7 +267,7 @@ UInt(8) level(Int v) { return (UInt(8))(max(0, min(255, v + 128))); }
 // Loeffler, Ligtenberg and Moschytz's transform as libjpeg's jidctint does it:
 // step 0 to 7 a column into `ws`, 8 to 15 a row into the plane.
 List(UInt(8)) plane(List(Int(32)) co, List(Int(32)) q, Part p, List(Int) ws, List(UInt(8)) out, Int block, Int step) {
-    if (step >= 16) { return if (block + 1 >= p.across * p.down) { out } else { plane(co, q, p, ws, out, block + 1, 0) }; }
+    if (step >= 16) { if (block + 1 >= p.across * p.down) { return out; } return plane(co, q, p, ws, out, block + 1, 0); }
     Bool col = step < 8;
     Int c = p.at + block * 64 + step;
     Int g = p.quant * 64 + step;
@@ -332,8 +332,8 @@ ListBuf(UInt(8)) both_row(List(UInt(8)) s, Int at, Int near, Int last, Int x, In
     Int v = if (j < 0 || j > last) { (c * 4 + by) >> 4 } else { (c * 3 + (Int)s[at + j] * 3 + (Int)s[near + j] + by) >> 4 };
     return both_row(s, at, near, last, x + 1, wide, o.push((UInt(8))v));
 }
-ListBuf(UInt(8)) high_row(List(UInt(8)) s, Int at, Int near, Int by, Int x, Int wide, ListBuf(UInt(8)) o) { return if (x >= wide) { o } else { high_row(s, at, near, by, x + 1, wide, o.push((UInt(8))(((Int)s[at + x] * 3 + (Int)s[near + x] + by) >> 2))) }; }
-ListBuf(UInt(8)) same_row(List(UInt(8)) s, Int at, Int times, Int x, Int wide, ListBuf(UInt(8)) o) { return if (x >= wide) { o } else { same_row(s, at, times, x + 1, wide, o.push(s[at + x / times])) }; }
+ListBuf(UInt(8)) high_row(List(UInt(8)) s, Int at, Int near, Int by, Int x, Int wide, ListBuf(UInt(8)) o) { if (x >= wide) { return o; } return high_row(s, at, near, by, x + 1, wide, o.push((UInt(8))(((Int)s[at + x] * 3 + (Int)s[near + x] + by) >> 2))); }
+ListBuf(UInt(8)) same_row(List(UInt(8)) s, Int at, Int times, Int x, Int wide, ListBuf(UInt(8)) o) { if (x >= wide) { return o; } return same_row(s, at, times, x + 1, wide, o.push(s[at + x / times])); }
 
 List(UInt(8)) spread(List(UInt(8)) s, Part p, Frame f, Int y, ListBuf(UInt(8)) o) {
     if (y >= f.high) { return o.finish(); }
@@ -364,7 +364,7 @@ List(UInt(8)) coloured(List(UInt(8)) y, List(UInt(8)) cb, List(UInt(8)) cr, Int 
     Int r = (Int)cr[i] - 128;
     return coloured(y, cb, cr, i + 1, o.push(held(l + ((91881 * r + 32768) >> 16))).push(held(l + ((32768 - 22554 * b - 46802 * r) >> 16))).push(held(l + ((116130 * b + 32768) >> 16))));
 }
-List(UInt(8)) woven(List(UInt(8)) r, List(UInt(8)) g, List(UInt(8)) b, Int i, ListBuf(UInt(8)) o) { return if (i >= r.len()) { o.finish() } else { woven(r, g, b, i + 1, o.push(r[i]).push(g[i]).push(b[i])) }; }
+List(UInt(8)) woven(List(UInt(8)) r, List(UInt(8)) g, List(UInt(8)) b, Int i, ListBuf(UInt(8)) o) { if (i >= r.len()) { return o.finish(); } return woven(r, g, b, i + 1, o.push(r[i]).push(g[i]).push(b[i])); }
 
 /// Whether these bytes begin as a JPEG does.
 pub Bool jpeg_is(List(UInt(8)) b) { return b.len() >= 3 && (Int)b[0] == 255 && (Int)b[1] == 216 && (Int)b[2] == 255; }
@@ -384,4 +384,4 @@ pub Result(Image, Str) jpeg_read(List(UInt(8)) b) {
     Bool rgb = f.adobe == 0;
     return Ok(Image { .wide = f.wide, .high = f.high, .ways = 3, .px = if (rgb) { woven(c0, c1, c2, 0, ListBuf()) } else { coloured(c0, c1, c2, 0, ListBuf()) } });
 }
-Bool steps_missing(Frame f, Int i) { return if (i >= f.parts.len()) { false } else { if (f.quants[f.parts[i].quant * 64] == (Int(32))0) { true } else { steps_missing(f, i + 1) } }; }
+Bool steps_missing(Frame f, Int i) { if (i >= f.parts.len()) { return false; } if (f.quants[f.parts[i].quant * 64] == (Int(32))0) { return true; } return steps_missing(f, i + 1); }

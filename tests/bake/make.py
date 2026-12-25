@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Makes files/ and want.txt again: small files of every kind the readers know
-# and the assets at hand may lack. Needs numpy and Pillow.
-import io, json, os, struct, sys, zlib
+# and the assets at hand may lack. Needs numpy, Pillow, fontTools and ffmpeg.
+import io, json, os, struct, subprocess, sys, zlib
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, '.')
 import numpy as np
@@ -112,6 +112,68 @@ broken('x_curve', 'a clip has curves: save it sampled', lambda j: j['animations'
 broken('x_times', "a clip's times go back", lambda j: j['animations'][0]['samplers'][0].update(input=back))
 broken('x_out', 'image 1 is not a file beside this one', lambda j: j['images'][1].update(uri='../../etc/passwd'))
 broken('x_image', 'source 2, where there are 2', lambda j: j['textures'][0].update(source=2))
+
+# A sky: plain points, runs of the same byte, and a row too narrow for runs
+def runs(row):
+    o = bytes([2, 2, row.shape[0] >> 8, row.shape[0] & 255])
+    for k in range(4):
+        v = row[:, k].tobytes(); i = 0
+        while i < len(v):
+            n = 1
+            while i + n < len(v) and n < 127 and v[i + n] == v[i]: n += 1
+            if n > 2: o += bytes([128 + n, v[i]]); i += n; continue
+            n = min(len(v) - i, 1 + i % 128, 128); o += bytes([n]) + v[i:i + n]; i += n
+    return o
+def sky(a, packed, w=None, turn='-Y %d +X %d'): return b'#?RADIANCE\nFORMAT=32-bit_rle_rgbe\nEXPOSURE=1\n\n' + (turn % a.shape[:2]).encode() + b'\n' + b''.join(runs(y) if packed else y.tobytes() for y in a)
+a = art(300, 6, 4); a[:, 40:200, 1] = 7; a[2] = 9
+out['runs.hdr'] = sky(a, True); out['plain.hdr'] = sky(a[:, :50] | 4, False); out['thin.hdr'] = sky(art(7, 5, 4), False)
+out['turned.hdr'] = sky(a, True, turn='+Y %d +X %d'); wrong['turned.hdr'] = 'it does not go from the left and the top'
+out['cut.hdr'] = out['runs.hdr'][:-9]; wrong['cut.hdr'] = 'its rows are wrong'
+
+# Sounds: both encoders at hand, whose books, floors and residues differ
+def song(rate, n, ways):
+    t = np.arange(int(rate * n)) / rate; a = np.stack([.3 * np.sin(2 * np.pi * (220 + 90 * k) * t * (1 + t)) + .2 * np.sin(2 * np.pi * 1330 * t) + .1 * r.normal(size=len(t)) * (t % .1 < .01) for k in range(ways)], -1)
+    a[len(t) // 2:len(t) // 2 + len(t) // 8] = 0; return a.astype('<f4').tobytes()
+for n, rate, long, ways, how in (('mono', 22050, .4, 1, ['libvorbis', '-q', '3']), ('stereo', 44100, .3, 2, ['libvorbis', '-q', '9']), ('low', 8000, .5, 2, ['libvorbis', '-q', '-1']), ('six', 48000, .2, 6, ['libvorbis', '-q', '2']), ('other', 32000, .4, 2, ['vorbis', '-strict', '-2', '-q', '4']), ('short', 44100, .001, 1, ['libvorbis'])):
+    out[n + '.ogg'] = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'f32le', '-ar', str(rate), '-ac', str(ways), '-i', '-', '-c:a', *how, '-fflags', '+bitexact', '-flags:a', '+bitexact', '-serial_offset', '7', '-f', 'ogg', '-'], input=song(rate, long, ways), capture_output=True, check=True).stdout
+b = bytearray(out['mono.ogg']); b[2000] ^= 1; out['x_page.ogg'] = bytes(b)
+at = out['mono.ogg'].index(b'OggS', 1); wrong['x_page.ogg'] = f"page {out['mono.ogg'][:2000].count(b'OggS') - 1} is damaged"
+out['x_cut.ogg'] = out['mono.ogg'][:-50]; wrong['x_cut.ogg'] = 'it is cut'
+out['x_gone.ogg'] = out['mono.ogg'][:out['mono.ogg'].rindex(b'OggS')]; wrong['x_gone.ogg'] = 'it is cut'
+
+# A font: letters made of letters, turned and scaled ones, letters past
+# U+FFFF, a pair that is drawn closer
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+def pen(f, g=None): p = TTGlyphPen(g); f(p); return p.glyph()
+def box(p, x, y, w, h): p.moveTo((x, y)); p.lineTo((x, y + h)); p.lineTo((x + w, y + h)); p.lineTo((x + w, y)); p.closePath()
+def bowl(p): p.moveTo((50, 0)); p.qCurveTo((50, 700), (400, 700)); p.qCurveTo((750, 700), (750, 300), (600, -20), (300, -200), (50, 0)); p.closePath(); box(p, 200, 100, 90, 300)
+def dots(p): p.qCurveTo((0, 0), (0, 500), (500, 500), (500, 0), None); p.closePath()
+g = {'.notdef': pen(lambda p: box(p, 0, 0, 500, 700)), 'space': pen(lambda p: 0), 'A': pen(bowl), 'dot': pen(dots)}
+g['Aring'] = pen(lambda p: (p.addComponent('A', (1, 0, 0, 1, 0, 0)), p.addComponent('dot', (.5, 0, 0, .25, -300, 900))), g)
+g['turned'] = pen(lambda p: (p.addComponent('Aring', (0, 1, -1, 0, 12, -7)), p.addComponent('dot', (-1, 0, 0, -1, 0, 0))), g)
+def font(cmap, over={}):
+    f = FontBuilder(1000, isTTF=True); f.setupGlyphOrder(list(g)); f.setupCharacterMap(cmap); f.setupGlyf({**g, **over}); f.setupHorizontalMetrics({n: (500 + 40 * i if i < 5 else 660, 0) for i, n in enumerate(g)}); f.setupHorizontalHeader(ascent=900, descent=-250)
+    f.setupNameTable({'familyName': 'Made up', 'styleName': 'Plain'}); f.setupOS2(); f.setupPost(); f.setupMaxp() if 'maxp' not in f.font else None; return f
+from fontTools.ttLib import newTable
+from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
+def bytes_of(f): b = io.BytesIO(); f.font['head'].created = f.font['head'].modified = 0; f.font.recalcTimestamp = False; f.save(b); return b.getvalue()
+f = font({32: 'space', 65: 'A', 66: 'dot', 197: 'Aring', 0x2713: 'turned', 0x1F600: 'turned'})
+k = KernTable_format_0(); k.coverage = 1; k.apple = False; k.kernTable = {('A', 'dot'): -80, ('dot', 'A'): 30, ('Aring', 'Aring'): -5}; f.font['kern'] = newTable('kern'); f.font['kern'].version = 0; f.font['kern'].kernTables = [k]
+out['made.ttf'] = bytes_of(f); out['few.ttf'] = bytes_of(font({65: 'A', 67: 'dot'}))
+import fontTools.ttLib.tables._g_l_y_f as gl
+b = bytearray(out['few.ttf']); n = int.from_bytes(b[4:6], 'big'); at = next(int.from_bytes(b[12 + 16 * i + 8:12 + 16 * i + 12], 'big') for i in range(n) if b[12 + 16 * i:16 + 16 * i] == b'glyf')
+lo = next(int.from_bytes(b[12 + 16 * i + 8:12 + 16 * i + 12], 'big') for i in range(n) if b[12 + 16 * i:16 + 16 * i] == b'loca'); q = at + 2 * int.from_bytes(b[lo + 8:lo + 10], 'big')
+b[q + 12:q + 14] = b'\0\4'; out['x_ring.ttf'] = bytes(b); wrong['x_ring.ttf'] = 'letters are made of letters without end'
+
+# Icons: every way to write a curve
+svg = lambda t, head='viewBox="-10 0 200 100.5"': ('<?xml version="1.0"?>\n<!-- made --><svg xmlns="http://www.w3.org/2000/svg" ' + head + '>' + t + '</svg>').encode()
+out['curves.svg'] = svg('<title>x</title><g><path d="M10 20L30 20 40-5.5.5.5zl5,5 6e0 1E+1zm1 1 2 2-3 4zM0 0H50v5h-5V9Z"/></g><path fill="#fA0" fill-rule="evenodd" d="M10 80C40 10 65 10 95 80S150 150 180 80s1 2 3 4c1 1 2 2 3 3M10 80Q52.5 10 95 80T180 80t9-9q1 2 3 4z"/>'
+    '<path fill=\'#0080ff\' d="M10 50A25 10-30 0150 90a25 10 10 1 0-9 9A5 5 0 01 7 7zM5 5"/><circle cx="7.5" cy="8" r="3"/><circle cx="40" cy="40" r="20" fill="none" stroke="#fff" stroke-width="4"/><path fill="none" d="M0 0h9"/>')
+for n, t, why in (('style', '<path style="fill:red" d="M0 0h1"/>', 'it uses style'), ('move', '<path transform="scale(2)" d="M0 0h1"/>', 'it uses transform'), ('rect', '<rect width="9" height="9"/>', 'it uses rect'), ('line', '<path stroke="#000" d="M0 0h1"/>', 'it uses stroke on a path: turn it into a filled one'),
+                  ('lack', '<path d="M0 0h1c1 2 3"/>', 'a path lacks a number'), ('none', '<path d="M0 0b1"/>', 'a path lacks a number'), ('red', '<path fill="tomato" d="M0 0h1"/>', 'a colour is not known: tomato'), ('group', '<g fill="#fff"><path d="M0 0h1"/></g>', 'it uses g')):
+    out[f'x_{n}.svg'] = svg(t); wrong[f'x_{n}.svg'] = why
+out['x_box.svg'] = svg('', ''); wrong['x_box.svg'] = 'it says no viewBox'
 os.makedirs('files', exist_ok=True)
 for f in os.listdir('files'): os.remove('files/' + f)
 for f, b in out.items(): open('files/' + f, 'wb').write(b)
@@ -119,5 +181,13 @@ want = ''
 for f in sorted(out):
     if f == 'all.bin': continue
     want += f'files/{f}\trefused: {wrong[f]}\n' if f in wrong else ref.look('files/' + f)
+    # Every 61st sample as ffmpeg plays it, after how far off it may be. Its
+    # own reader takes the right side of other.ogg wrongly; Xiph's does not,
+    # but gives 16-bit steps. It has its own order for six ways.
+    if f.endswith('.ogg') and f not in wrong:
+        k, l = (1e-4, 'libvorbis') if f == 'other.ogg' else (1e-6, 'vorbis'); a = ref.samples('files/' + f, l)
+        if f == 'six.ogg': a = a.reshape(-1, 6)[:, [0, 2, 1, 4, 5, 3]].reshape(-1)
+        _, ways, _, n = ref.sound('files/' + f).split()
+        want += f'heard {k}' + ''.join(f' {v:.7f}' for v in a[:int(ways) * int(n)][::61]) + '\n'
 open('want.txt', 'w').write(want)
 print(len(out), 'files,', sum(map(len, out.values())), 'bytes')
