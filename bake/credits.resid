@@ -1,0 +1,128 @@
+// Whose work an asset is, and what may be done with it (DESIGN.md §12): the
+// files `credits.toml`, each for its folder and those below:
+//
+//     [credits]
+//     part = "Creatures"                # a heading on the credits screen
+//
+//     [grey_wolf]
+//     files = ["wolf.glb", "wolf_*.png"]
+//     title = "Gray Wolf"
+//     by = "Animal Animator"
+//     licence = "CC-BY-4.0"
+//     from = "https://sketchfab.com/animalanimator"
+//     changed = "thinned"
+//
+// A file no credit names is not baked.
+import "json.resid";
+import "note.resid";
+
+/// One work: `files` as patterns from the bakery's folder; `*` is any letters.
+pub type Credit = { List(Str) files; Str part; Str title; Str by; Str licence; Str from; Str changed; };
+
+// Whether the licence asks to be told who made it.
+type Terms = { Str licence; Bool named; };
+/// The licences a game may be sold with, by their SPDX names; "own" is for
+/// work made for this game.
+List(Terms) allowed() {
+    return [Terms { .licence = "own", .named = false }, Terms { .licence = "CC0-1.0", .named = false }, Terms { .licence = "CC-BY-3.0", .named = true }, Terms { .licence = "CC-BY-4.0", .named = true },
+        Terms { .licence = "OFL-1.1", .named = true }, Terms { .licence = "MIT", .named = true }, Terms { .licence = "Apache-2.0", .named = true }, Terms { .licence = "BSD-3-Clause", .named = true }, Terms { .licence = "ISC", .named = true }, Terms { .licence = "Zlib", .named = true }];
+}
+Int of_licence(List(Terms) t, Str s, Int i) { if (i >= t.len()) { return -1; } if (t[i].licence == s) { return i; } return of_licence(t, s, i + 1); }
+Str list_of(List(Terms) t, Int i, Str o) { if (i >= t.len()) { return o; } return list_of(t, i + 1, if (o == "") { t[i].licence } else { o + ", " + t[i].licence }); }
+
+List(Str) fields() { return ["files", "title", "by", "licence", "from", "changed"]; }
+Bool among(List(Str) l, Str s, Int i) { if (i >= l.len()) { return false; } if (l[i] == s) { return true; } return among(l, s, i + 1); }
+// The first name in object n that is none of these, or -1.
+Int strange(Json j, List(Int) names, List(Str) l, Int i) { if (i >= names.len()) { return -1; } if (!among(l, json_str(j, names[i]), 0)) { return names[i] + 1; } return strange(j, names, l, i + 1); }
+
+Str text_of(Json j, Int n, Str field) { return json_str(j, json_get(j, n, field)); }
+// The first of these that is there and is no text of its own.
+Int not_text(Json j, Int n, List(Str) l, Int i) {
+    if (i >= l.len()) { return -1; }
+    Int v = json_get(j, n, l[i]);
+    if (v >= 0 && (json_kind(j, v) != 3 || json_str(j, v) == "")) { return v; }
+    return not_text(j, n, l, i + 1);
+}
+type Patterns = { List(Str) files; Int bad; };
+Patterns patterns(Json j, List(Int) v, Int i, Str dir, List(Str) o) {
+    if (i >= v.len()) { return Patterns { .files = o, .bad = -1 }; }
+    Str s = json_str(j, v[i]);
+    if (s == "" || str_starts_with(s, "/") || str_contains("/" + s + "/", "/../")) { return Patterns { .files = o, .bad = v[i] }; }
+    return patterns(j, v, i + 1, dir, o.concat([dir + s]));
+}
+
+Result(Credit, Str) credit_of(Note t, Int name, Str dir, Str part) {
+    Json j = t.j;
+    Int n = name + 1;
+    if (json_kind(j, n) != 1) { return Err(note_wrong(t, n, "a credit is a table")); }
+    Int odd = strange(j, json_items(j, n), fields(), 0);
+    if (odd >= 0) { return Err(note_wrong(t, odd, "a credit has " + str_join(fields(), ", ") + ", and nothing of this name")); }
+    Int bad = not_text(j, n, ["title", "by", "licence", "from", "changed"], 0);
+    if (bad >= 0) { return Err(note_wrong(t, bad, "it must be text")); }
+    Str licence = text_of(j, n, "licence");
+    if (licence == "") { return Err(note_wrong(t, n, "it has no licence")); }
+    Int k = of_licence(allowed(), licence, 0);
+    if (k < 0) { return Err(note_wrong(t, json_get(j, n, "licence"), f"{licence} is none of " + list_of(allowed(), 0, ""))); }
+    if (allowed()[k].named && (text_of(j, n, "by") == "" || text_of(j, n, "from") == "")) { return Err(note_wrong(t, n, f"{licence} asks for `by` and `from`")); }
+    if (licence != "own" && text_of(j, n, "title") == "") { return Err(note_wrong(t, n, "it has no title")); }
+    Patterns p = patterns(j, json_items(j, json_get(j, n, "files")), 0, dir, []);
+    if (p.bad >= 0) { return Err(note_wrong(t, p.bad, "it names no file in this folder or below")); }
+    if (p.files.len() == 0) { return Err(note_wrong(t, n, "it names no files")); }
+    return Ok(Credit { .files = p.files, .part = part, .title = text_of(j, n, "title"), .by = text_of(j, n, "by"), .licence = licence, .from = text_of(j, n, "from"), .changed = text_of(j, n, "changed") });
+}
+type Credits = { List(Credit) all; List(Str) wrong; };
+Credits each(Note t, List(Int) names, Int i, Str dir, Str part, List(Str) files, Credits o) {
+    if (i >= names.len()) { return o; }
+    if (json_str(t.j, names[i]) == "credits") { return each(t, names, i + 1, dir, part, files, o); }
+    return each(t, names, i + 1, dir, part, files, match credit_of(t, names[i], dir, part) { Err(e) => Credits { .all = o.all, .wrong = o.wrong.concat([e]) }, Ok(c) => Credits { .all = o.all.concat([c]), .wrong = o.wrong.concat(idle(t, names[i] + 1, c.files, files, 0, [])) } });
+}
+/// The credits in this file, which lies in `dir` ("" or with a slash at its
+/// end); `files`: all there are.
+pub Credits credits_read(Str dir, Str text, List(Str) files) {
+    return match toml_note(dir + "credits.toml", text) { Err(e) => Credits { .all = [], .wrong = [e] }, Ok(t) => credits_of(t, dir, files) };
+}
+Credits credits_of(Note t, Str dir, List(Str) files) {
+    Int head = json_get(t.j, 0, "credits");
+    Int odd = strange(t.j, json_items(t.j, head), ["part"], 0);
+    List(Str) wrong = if (odd >= 0) { [note_wrong(t, odd, "[credits] has `part` and nothing else")] } else { [] };
+    return each(t, json_items(t.j, 0), 0, dir, text_of(t.j, head, "part"), files, Credits { .all = [], .wrong = wrong });
+}
+
+/// Whether `s` is what this pattern says.
+pub Bool fits(Str p, Str s) { return fits_at(p, 0, s, 0, -1, 0); }
+// `star`: the last * met, `back`: where in s it was met; both to go on from.
+Bool fits_at(Str p, Int i, Str s, Int k, Int star, Int back) {
+    if (k >= str_len(s)) { return stars(p, i); }
+    if (i < str_len(p) && str_char_at(p, i) == 42) { return fits_at(p, i + 1, s, k, i, k); }
+    if (i < str_len(p) && str_char_at(p, i) == str_char_at(s, k)) { return fits_at(p, i + 1, s, k + 1, star, back); }
+    if (star < 0) { return false; }
+    return fits_at(p, star + 1, s, back + 1, star, back + 1);
+}
+Bool stars(Str p, Int i) { if (i >= str_len(p)) { return true; } if (str_char_at(p, i) != 42) { return false; } return stars(p, i + 1); }
+Bool any_fits(List(Str) p, Str s, Int i) { if (i >= p.len()) { return false; } if (fits(p[i], s)) { return true; } return any_fits(p, s, i + 1); }
+/// Whether some credit names this file.
+pub Bool credited(List(Credit) c, Str path, Int i) { if (i >= c.len()) { return false; } if (any_fits(c[i].files, path, 0)) { return true; } return credited(c, path, i + 1); }
+pub Bool some_file(List(Str) files, Str p, Int i) { if (i >= files.len()) { return false; } if (fits(p, files[i])) { return true; } return some_file(files, p, i + 1); }
+// Patterns that name no file: a file renamed, or a word mistyped.
+List(Str) idle(Note t, Int n, List(Str) p, List(Str) files, Int i, List(Str) o) {
+    if (i >= p.len()) { return o; }
+    return idle(t, n, p, files, i + 1, if (some_file(files, p[i], 0)) { o } else { o.concat([note_wrong(t, json_items(t.j, json_get(t.j, n, "files"))[i], p[i] + " is no file here")]) });
+}
+
+test "patterns" {
+    expect(fits("a/*_n.png", "a/b/c_n.png")).toBe(true);
+    expect(fits("*", "")).toBe(true);
+    expect(fits("a*b*c", "axxbybc")).toBe(true);
+    expect(fits("a*b*c", "axxbyb")).toBe(false);
+    expect(fits("a.png", "a.pngx")).toBe(false);
+}
+Str tried(Str s) { Credits c = credits_read("d/", s, ["d/b.png"]); return f"{c.all.len()} " + str_join(c.wrong, " | "); }
+test "a credit says all its licence asks for" {
+    expect(tried("[credits]\npart = \"P\"\n[a]\nfiles = [\"*\"]\nlicence = \"own\"\n[b]\nfiles = [\"b.png\"]\nlicence = \"CC-BY-4.0\"\ntitle = \"B\"\nby = \"M\"\nfrom = \"h\"\n")).toEqual("2 ");
+    expect(tried("[a]\nfiles = [\"*\"]\n")).toEqual("0 d/credits.toml:1: a: it has no licence");
+    expect(tried("[a]\nfiles = [\"*\"]\nlicence = \"CC-BY-NC-4.0\"")).toEqual("0 d/credits.toml:3: a.licence: CC-BY-NC-4.0 is none of own, CC0-1.0, CC-BY-3.0, CC-BY-4.0, OFL-1.1, MIT, Apache-2.0, BSD-3-Clause, ISC, Zlib");
+    expect(tried("[a]\nfiles = [\"*\"]\nlicence = \"MIT\"\ntitle = \"x\"")).toEqual("0 d/credits.toml:1: a: MIT asks for `by` and `from`");
+    expect(tried("[a]\nfile = \"*\"\nlicence = \"own\"")).toEqual("0 d/credits.toml:2: a.file: a credit has files, title, by, licence, from, changed, and nothing of this name");
+    expect(tried("[a]\nfiles = [\"b\", \"../x\"]\nlicence = \"own\"")).toEqual("0 d/credits.toml:2: a.files[1]: it names no file in this folder or below");
+    expect(tried("[a]\nfiles = [\"b.png\", \"c.png\"]\nlicence = \"own\"")).toEqual("1 d/credits.toml:2: a.files[1]: d/c.png is no file here");
+}

@@ -105,3 +105,22 @@ pub Result(Drawing, Str) drawing_read(List(UInt(8)) f) {
     if (!climbs(ends.v, 0, 0, most) || !ring_ends(ends.v, 0, 0) || !ends_at(ends.v, xy.v.len() / 2) || xy.v.len() % 2 != 0) { return Err("a ring is not where it should be"); }
     return Ok(Drawing { .frame = frame.v, .layers = layers.v, .ends = ends.v, .xy = xy.v });
 }
+
+/// Whose work the game is made of, one row a work, for the credits screen.
+pub type Works = { List(Str) part; List(Str) title; List(Str) by; List(Str) licence; List(Str) from; List(Str) changed; };
+pub List(UInt(8)) works_bytes(Works w) {
+    ListBuf(UInt(8)) a = save_int(save_int(save_start(8), "phenom credits", 1), "rows", w.title.len());
+    return save_texts(save_texts(save_texts(save_texts(save_texts(save_texts(a, "part", w.part), "title", w.title), "by", w.by), "licence", w.licence), "from", w.from), "changed", w.changed).finish();
+}
+pub Result(Works, Str) works_read(List(UInt(8)) f) {
+    GotInt v = load_int(load_start(f, 8), "phenom credits", 1, 1);
+    GotInt n = load_int(v.r, "rows", 0, 1048576);
+    GotTexts part = load_texts(n.r, "part", n.v, 16777216);
+    GotTexts title = load_texts(part.r, "title", n.v, 16777216);
+    GotTexts by = load_texts(title.r, "by", n.v, 16777216);
+    GotTexts licence = load_texts(by.r, "licence", n.v, 16777216);
+    GotTexts from = load_texts(licence.r, "from", n.v, 16777216);
+    GotTexts changed = load_texts(from.r, "changed", n.v, 16777216);
+    Str why = load_end(changed.r);
+    return if (why != "") { Err(why) } else { Ok(Works { .part = part.v, .title = title.v, .by = by.v, .licence = licence.v, .from = from.v, .changed = changed.v }) };
+}

@@ -8,7 +8,8 @@ Str told(List(UInt(8)) b) {
     Str s = or_(t, match voice_read(b) { Ok(_) => "good sound", Err(e) => "sound: " + e });
     Str f = or_(s, match letters_read(b) { Ok(_) => "good font", Err(e) => "font: " + e });
     Str o = or_(f, match drawing_read(b) { Ok(_) => "good icon", Err(e) => "icon: " + e });
-    return if (str_starts_with(o, "good")) { o } else { str_slice(o, 0, 400) };
+    Str c = or_(o, match works_read(b) { Ok(_) => "good credits", Err(e) => "credits: " + e });
+    return if (str_starts_with(c, "good")) { c } else { str_slice(c, 0, 400) };
 }
 @requires(args, filesystem(readonly), terminal)
 Int each(Int i) {

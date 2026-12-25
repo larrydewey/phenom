@@ -9,9 +9,11 @@ pass=0; fail=0
 ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 
+depmap "$W/depmap"
+
 # The tests beside the code, and those over several modules.
 for f in $(grep -lE '^test "' engine/*.resid bake/*.resid games/*/*.resid tests/*_test.resid); do
-    if "$RESIDC" test "$PWD/$f" --testbin-dir "$W" > "$W/log" 2>&1; then ok; else bad "$f"; tail -20 "$W/log"; fi
+    if "$RESIDC" test "$PWD/$f" --testbin-dir "$W" -depmap "$W/depmap" > "$W/log" 2>&1; then ok; else bad "$f"; tail -20 "$W/log"; fi
 done
 
 # The walkers.
@@ -78,7 +80,7 @@ else bad "bake/cluster does not build"; tail -20 "$W/log"; fi
 # The baker as a whole: small models that have everything it keeps, against
 # their files; the same bytes as ever, for a PC and for Android; a second run
 # that bakes nothing; and what the game reads of all that, damaged.
-if "$RESIDC" "$PWD/bake/bake.resid" -o "$W/bake" > "$W/log" 2>&1 && "$RESIDC" "$PWD/bake/read.resid" -o "$W/read" > "$W/log" 2>&1; then
+if "$RESIDC" "$PWD/bake/bake.resid" -o "$W/bake" -depmap "$W/depmap" > "$W/log" 2>&1 && "$RESIDC" "$PWD/bake/read.resid" -o "$W/read" > "$W/log" 2>&1; then
     cp -r tests/bake/whole "$W/one"; cp tests/bake/files/{few.ttf,curves.svg,runs.hdr,grey.jpg} $(ls tests/bake/files/*.ogg | grep -v /x_ | head -2) "$W/one"
     for t in pc android; do
         "$W/bake" "$W/one" "$W/$t" $t > "$W/log" 2>&1 || { bad "the baker"; cat "$W/log"; }
@@ -86,6 +88,8 @@ if "$RESIDC" "$PWD/bake/bake.resid" -o "$W/bake" > "$W/log" 2>&1 && "$RESIDC" "$
     done
     python3 -I tests/bake/models_check.py "$W/one" "$W/pc" > "$W/log" 2>&1 && ok || { bad "a baked model is far from its file"; cat "$W/log"; }
     "$W/bake" tests/bake/files "$W/pc" > "$W/log" 2>&1; tail -1 "$W/log" | grep -q "^46 baked, 36 refused" && ok || { bad "the baker takes or refuses other files"; cat "$W/log"; }
+    mkdir -p "$W/bare/in"; cp tests/bake/files/{few.ttf,curves.svg} "$W/bare/in"; printf '[a]\nfiles = ["f*.ttf", "gone.*"]\nlicence = "own"\n' > "$W/bare/in/credits.toml"
+    "$W/bake" "$W/bare" "$W/none" > "$W/log" 2>&1; [ $? = 1 ] && printf 'in/curves.svg\trefused: no credits.toml says whose it is\nin/credits.toml:2: a.files[1]: in/gone.* is no file here\n1 baked, 2 refused\n' | cmp - "$W/log" && ok || { bad "a file without a licence"; cat "$W/log"; }
     touch "$W/then"; "$W/bake" "$W/one" "$W/pc" > "$W/log" 2>&1; [ -z "$(find "$W/pc" -newer "$W/then" -type f ! -name names)" ] && ok || bad "the baker bakes again what it has"
     cp "$W"/android/????????????????* "$W/pc/"
     python3 -I tests/bake/packs_fuzz.py "$W/read" "$W/pc" 100 > "$W/log" 2>&1 && ok || { bad "a damaged pack"; cat "$W/log"; }

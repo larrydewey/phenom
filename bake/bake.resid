@@ -7,6 +7,8 @@
 // and its packs. TO/done remembers what each file became, by the hash of all it
 // was made from and of the baker itself, so only what changed is baked again.
 //
+// A file whose licence no credits.toml says (credits.resid) is not baked.
+//
 // A file is decoded in a region that holds no grants: the worst one made to do
 // harm can do is fail.
 import "sha256g.resid";
@@ -28,6 +30,7 @@ import "astc.resid";
 import "blocks.resid";
 import "mips.resid";
 import "model.resid";
+import "credits.resid";
 
 /// How to bake: for Android, with pains, and how wide a texture may be.
 type How = { Bool android; Bool slow; Int most; };
@@ -127,7 +130,7 @@ List(Str) uris(Json j, List(Int) is, Int i, List(Str) o) {
 // ─── Files ─────────────────────────────────────────────────────────────
 
 Bool source(Str f) {
-    return str_ends_with(f, ".glb") || str_ends_with(f, ".gltf") || str_ends_with(f, ".png") || str_ends_with(f, ".jpg") || str_ends_with(f, ".jpeg") || str_ends_with(f, ".hdr") || str_ends_with(f, ".ogg") || str_ends_with(f, ".ttf") || str_ends_with(f, ".svg");
+    return str_ends_with(f, ".glb") || str_ends_with(f, ".gltf") || str_ends_with(f, ".png") || str_ends_with(f, ".jpg") || str_ends_with(f, ".jpeg") || str_ends_with(f, ".hdr") || str_ends_with(f, ".ogg") || str_ends_with(f, ".ttf") || str_ends_with(f, ".svg") || str_ends_with("/" + f, "/credits.toml");
 }
 @requires(filesystem(readonly))
 List(Str) walk(Str root, List(Str) dirs, Int i, List(Str) o) {
@@ -136,6 +139,18 @@ List(Str) walk(Str root, List(Str) dirs, Int i, List(Str) o) {
     return walk(root, f.dirs, i + 1, f.files);
 }
 type Found = { List(Str) dirs; List(Str) files; };
+/// The credits in the files credits.toml, each read without grants.
+@requires(filesystem(readonly))
+Credits credits_in(Str root, List(Str) files, Int i, Credits o) {
+    if (i >= files.len()) { return o; }
+    Str dir = str_slice(files[i], 0, slash(files[i], str_len(files[i])));
+    if (files[i] != dir + "credits.toml") { return credits_in(root, files, i + 1, o); }
+    List(Str) from_all = assets(files, 0, []);
+    Str text = filesystem.read_all(root + files[i]);
+    Result(Credits, RegionError) r = spawn () { return credits_read(dir, text, from_all); };
+    return credits_in(root, files, i + 1, match r { Err(e) => Credits { .all = o.all, .wrong = o.wrong.concat([files[i] + ": " + e.message]) }, Ok(c) => Credits { .all = o.all.concat(c.all), .wrong = o.wrong.concat(c.wrong) } });
+}
+List(Str) assets(List(Str) f, Int i, List(Str) o) { if (i >= f.len()) { return o; } return assets(f, i + 1, if (str_ends_with(f[i], ".toml")) { o } else { o.concat([f[i]]) }); }
 @requires(filesystem(readonly))
 Found sorted_out(Str root, Str dir, List(Str) names, Int i, List(Str) dirs, List(Str) files) {
     if (i >= names.len()) { return Found { .dirs = dirs, .files = files }; }
@@ -153,7 +168,7 @@ ListBuf(UInt(8)) hashes(List(List(UInt(8))) f, Int i, ListBuf(UInt(8)) o) { if (
 ListBuf(UInt(8)) put_all(ListBuf(UInt(8)) o, List(UInt(8)) b, Int i) { if (i >= b.len()) { return o; } return put_all(o.push(b[i]), b, i + 1); }
 
 /// Everything a worker needs to know.
-type Job = { Str from; Str to; How w; List(UInt(8)) self; Int threads; };
+type Job = { Str from; Str to; How w; List(UInt(8)) self; Int threads; List(Credit) credits; };
 @requires(filesystem(readonly))
 List(List(UInt(8))) all_read(Str dir, List(Str) names, Int i, List(List(UInt(8))) o) { if (i >= names.len()) { return o; } return all_read(dir, names, i + 1, o.concat([if (names[i] == "") { [] } else { filesystem.read_bytes_u8(dir + names[i]) }])); }
 
@@ -218,7 +233,7 @@ Str bake_with(Job j, Int me, Str path, List(List(UInt(8))) files) {
 List(Str) worker(Job j, Int me, List(Int) order, List(Str) files, Int i, List(Str) o) {
     if (i >= order.len()) { return o; }
     Str p = files[order[i] & 4294967295];
-    return worker(j, me, order, files, i + j.threads, o.concat([p + "\t" + bake_one(j, me, p)]));
+    return worker(j, me, order, files, i + j.threads, o.concat([p + "\t" + (if (credited(j.credits, p, 0)) { bake_one(j, me, p) } else { "refused: no credits.toml says whose it is" })]));
 }
 @requires(filesystem)
 List(Str) workers(Job j, Int me, List(Int) order, List(Str) files) {
@@ -237,6 +252,25 @@ Bool refused(Str line) { return str_contains(line, "\trefused: "); }
 Int told(List(Str) l, Int i, Int bad) { if (i >= l.len()) { return bad; } if (refused(l[i])) { println(l[i]); return told(l, i + 1, bad + 1); } return told(l, i + 1, bad); }
 Str joined(List(Str) l, Int i, StrBuf o) { if (i >= l.len()) { return o.finish(); } return joined(l, i + 1, if (refused(l[i])) { o } else { o.push(l[i] + "\n") }); }
 Str with_slash(Str d) { return if (str_ends_with(d, "/")) { d } else { d + "/" }; }
+
+@requires(terminal)
+Int said(List(Str) l, Int i) { if (i >= l.len()) { return i; } println(l[i]); return said(l, i + 1); }
+
+// The credits of all that was asked for, each once, as the credits screen shows them.
+List(Credit) used(List(Credit) c, List(Str) files, Int i, List(Credit) o) {
+    if (i >= c.len()) { return o; }
+    return used(c, files, i + 1, if (c[i].licence != "own" && some_of(c[i].files, files, 0)) { o.concat([c[i]]) } else { o });
+}
+Bool some_of(List(Str) p, List(Str) files, Int i) { if (i >= p.len()) { return false; } if (some_file(files, p[i], 0)) { return true; } return some_of(p, files, i + 1); }
+Works works_of(List(Credit) c, Int i, Works o) {
+    if (i >= c.len()) { return o; }
+    return works_of(c, i + 1, Works { .part = o.part.concat([c[i].part]), .title = o.title.concat([c[i].title]), .by = o.by.concat([c[i].by]), .licence = o.licence.concat([c[i].licence]), .from = o.from.concat([c[i].from]), .changed = o.changed.concat([c[i].changed]) });
+}
+@requires(filesystem)
+Str credits_line(Job j, List(Str) files) {
+    Str h = written(j, 0, [works_bytes(works_of(used(j.credits, files, 0, []), 0, Works { .part = [], .title = [], .by = [], .licence = [], .from = [], .changed = [] }))], 0, "");
+    return if (h == "") { "credits.toml\trefused: the credits cannot be written" } else { "credits.toml\tcredits" + h };
+}
 
 @requires(args)
 Str option(Str name, Int i) {
@@ -261,13 +295,15 @@ Int main() {
     Str m = option("most", 3);
     Str t = option("threads", 3);
     How w = How { .android = option("android", 3) != "", .slow = option("slow", 3) != "", .most = if (m == "") { 16384 } else { max(1, whole_number(m, 0, 0)) } };
-    List(Str) files = only(walk(from, [""], 0, []), option("only", 3), 0, []);
+    List(Str) all = walk(from, [""], 0, []);
+    Credits c = credits_in(from, all, 0, Credits { .all = [], .wrong = [] });
+    List(Str) files = only(assets(all, 0, []), option("only", 3), 0, []);
     List(Int) order = sort(by_size(from, files, 0, ListBuf()));
-    Job j = Job { .from = from, .to = to, .w = w, .self = filesystem_self(), .threads = if (t == "") { 4 } else { clamp(whole_number(t, 0, 0), 1, 64) } };
-    List(Str) lines = sort(workers(j, 0, order, files));
-    Int bad = told(lines, 0, 0);
+    Job j = Job { .from = from, .to = to, .w = w, .self = filesystem_self(), .threads = if (t == "") { 4 } else { clamp(whole_number(t, 0, 0), 1, 64) }, .credits = c.all };
+    List(Str) lines = sort(workers(j, 0, order, files).concat([credits_line(j, files)]));
+    Int bad = told(lines, 0, 0) + said(c.wrong, 0);
     if (!filesystem.write_all(to + "names", joined(lines, 0, StrBuf()))) { return fail("the list of names cannot be written"); }
-    println(f"{lines.len() - bad} baked, {bad} refused");
+    println(f"{lines.len() - 1 - (bad - c.wrong.len())} baked, {bad} refused");
     return if (bad > 0) { 1 } else { 0 };
 }
 // This program: another baker may bake otherwise.

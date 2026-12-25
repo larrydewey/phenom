@@ -356,9 +356,11 @@ file, so none of these decoders ship in it.
   skin would miss by a tenth of a millimetre for that track alone.
 - **What the game reads of all this it checks once**, strictly, so that nothing
   after needs to. The baker reads each model back before it says it is good.
-- **Credits** are part of an asset's record. A pack with a missing licence does
-  not build, and the credits screen is generated. Veilmark ships CC BY work and
-  must name it.
+- **Credits** stand in a `credits.toml` beside the files, for its folder and
+  those below: a table for each work, with its files, title, maker, licence and
+  source. A file that none names is not baked, nor is one whose licence asks for
+  a name that is missing. The credits screen reads the pack made of them.
+  Veilmark ships CC BY work and must name it.
 
 ## 13. Data tables
 
@@ -709,7 +711,7 @@ Haven are refused, rightly: each names a picture that is not in the project.
 - The same bytes on x86 and on ARM under emulation, for a PC and for Android.
 - Tangents a file lacks are made here, not by MikkTSpace, which many bakers of
   normal maps use: a seam may show where a map was baked for that. Not looked at.
-- **Not built yet:** credits, data tables and scenes (§13, §21).
+- **Not built yet:** data tables and scenes (§13, §21).
 
 **Clusters, 2026-12-25.** All 233 of Veilmark's models, 4.88 million triangles,
 became 124,902 clusters in 237 s of one thread on the same machine, still busy;
